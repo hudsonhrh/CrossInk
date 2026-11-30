@@ -11,6 +11,16 @@
 
 #include "AppCapabilities.h"
 
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <atomic>
+#include <mutex>
+
+#include "UploadedEpubPreparation.h"
+#endif
+
 // Structure to hold file information
 struct FileInfo {
   String name;
@@ -38,6 +48,7 @@ class CrossPointWebServer {
     String path = "/";
     size_t size = 0;
     bool success = false;
+    int errorStatus = 0;
     String error = "";
 
     // Upload write buffer - batches small writes into larger SD card operations
@@ -66,6 +77,14 @@ class CrossPointWebServer {
   bool isRunning() const { return running; }
 
   WsUploadStatus getWsUploadStatus() const;
+
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  bool isPreparing() const { return uploadedepub::active(preparationStatus.load()); }
+  bool isPreparationCancelling() const { return isPreparing() && preparationCancelled.load(); }
+  bool cancelPreparationForExit();
+  void servicePreparation();
+  void stopPreparation();
+#endif
 
   // Borrowed callback/context, owned by the activity that owns this server.
   using UploadCancelCheck = bool (*)(void*);
@@ -124,9 +143,27 @@ class CrossPointWebServer {
   void invalidatePrepareCandidate();
 #if CROSSINK_APP_PREPARE_UPLOADED_EPUB
   String prepareCandidatePath;
-  size_t prepareCandidateSize = 0;
+  std::atomic<size_t> prepareCandidateSize{0};
   void recordPrepareCandidate(const String& path, size_t size);
   void handlePrepareUploadedEpub();
+  void handlePreparationStatus(bool cancel);
+  bool rejectDuringPreparation() const;
+
+  // Admission and task handles belong to the portal. The worker borrows only
+  // the queued inputs and publishes a terminal status after closing its files.
+  std::recursive_mutex preparationMutex;
+  std::atomic<uploadedepub::Status> preparationStatus{uploadedepub::Status::Idle};
+  std::atomic<bool> preparationCancelled{false};
+  bool preparationClosing = false;
+  bool preparationUploadRejected = false;
+  TaskHandle_t preparationWorker = nullptr;
+  String preparationId;
+  std::string preparationPath;
+  size_t preparationSize = 0;
+  const char* preparationError = nullptr;
+  void collectPreparation();
+  static void prepareWorkerEntry(void* context);
+  const char* prepareUploadedEpub() const;
 #endif
 
   // Settings handlers
@@ -148,7 +185,9 @@ class CrossPointWebServer {
     HalFile file;
     std::string familyName;
     std::string filePath;
+    std::string stagePath;
     bool valid = false;
+    int errorStatus = 0;
     size_t bytesWritten = 0;
     static constexpr size_t BUFFER_SIZE = 4096;
     std::vector<uint8_t> buffer;

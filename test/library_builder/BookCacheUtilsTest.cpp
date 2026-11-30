@@ -12,6 +12,8 @@
 #include "Epub.h"
 #include "HalStorage.h"
 #include "KOReaderDocumentId.h"
+#include "Txt.h"
+#include "Xtc.h"
 
 // Stub only the content hash and completion peek; persistence and sync tracking
 // use the production implementations below.
@@ -89,6 +91,19 @@ TEST_F(BookCacheUtilsTest, ClearsDerivedFilesWhileKeepingReadingState) {
   EXPECT_EQ(fake::directoryEntriesByPath[cachePath], 0u);
 }
 
+TEST_F(BookCacheUtilsTest, ReplacementPreservesParkedReaderCheckpointAndHistory) {
+  const auto txtCache = Txt("/a.txt", "/.crosspoint").getCachePath();
+  fake::add("/a.txt", "updated text");
+  fake::add(txtCache + "/progress.bin.bak", "old position");
+  fake::add(cachePath + "/dictionary_history.txt.bak", "prior history");
+  ASSERT_TRUE(clearBookCachePreservingUserState("/a.txt"));
+  ASSERT_TRUE(clearBookCachePreservingUserState("/a.epub"));
+  const auto& position = fake::files.at(txtCache + "/progress.bin.bak")->bytes;
+  const auto& history = fake::files.at(cachePath + "/dictionary_history.txt.bak")->bytes;
+  EXPECT_EQ(std::string(position.begin(), position.end()), "old position");
+  EXPECT_EQ(std::string(history.begin(), history.end()), "prior history");
+}
+
 TEST_F(BookCacheUtilsTest, RetryRecoversStatsAfterFailedRestore) {
   fake::failRenameToPath = cachePath + "/stats_v6.bin";
   ASSERT_FALSE(clearBookCachePreservingUserState("/a.epub"));
@@ -146,6 +161,24 @@ TEST_F(BookCacheUtilsTest, SourceReplacementKeepsNewestStatsSlot) {
   ASSERT_TRUE(Storage.exists((cachePath + "/stats_v6.bin.bak").c_str()));
   const auto& latest = fake::files.at(cachePath + "/stats_v6.bin.bak")->bytes;
   EXPECT_EQ(std::string(latest.begin(), latest.end()), "newest");
+}
+
+TEST_F(BookCacheUtilsTest, XtcSourceReplacementKeepsRollbackPage) {
+  const auto path = Xtc("/book.xtc", "/.crosspoint").getCachePath();
+  fake::add("/book.xtc");
+  for (const bool hasPrimary : {false, true}) {
+    SCOPED_TRACE(hasPrimary);
+    fake::add(path + "/progress.bin.bak", "last");
+    fake::add(path + "/progress.bin.tmp", "new!");
+    fake::add(path + "/cover.bmp", "old image");
+    if (hasPrimary) fake::add(path + "/progress.bin", "new!");
+    ASSERT_TRUE(clearBookCachePreservingUserState("/book.xtc", true));
+    const auto& backup = fake::files.at(path + "/progress.bin.bak")->bytes;
+    EXPECT_EQ(std::string(backup.begin(), backup.end()), "last");
+    EXPECT_EQ(Storage.exists((path + "/progress.bin").c_str()), hasPrimary);
+    EXPECT_FALSE(Storage.exists((path + "/progress.bin.tmp").c_str()));
+    EXPECT_FALSE(Storage.exists((path + "/cover.bmp").c_str()));
+  }
 }
 
 TEST_F(BookCacheUtilsTest, RetryRecoversProgressAfterFailedRestore) {

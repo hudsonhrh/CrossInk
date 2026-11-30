@@ -1,6 +1,7 @@
 // Run the browser upload queue against controllable transfer and preparation responses.
 const assert = require("node:assert/strict");
 const { File } = require("node:buffer");
+const { webcrypto } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -29,8 +30,9 @@ async function run(options = {}) {
   }
   element("prepareFirstOpenToggle").disabled = true;
   if (!options.delayedStatus) receiveStatus();
+  const jobs = new Map();
   const state = {
-    File, URLSearchParams, AbortController, clearLog: noop, showLog: noop, log: noop, logError: noop,
+    File, URLSearchParams, AbortController, crypto: webcrypto, clearLog: noop, showLog: noop, log: noop, logError: noop,
     console: { error: noop, warn: noop, log: noop }, exportLogCheckbox: null,
     document: { getElementById: element }, currentPath: "/Books & Comics/",
     currentUploadWs: null, currentUploadXhr: null, currentPreparation: null,
@@ -43,7 +45,11 @@ async function run(options = {}) {
     failedUploadsGlobal: [], closeUploadModal: noop, showFailedUploadsBanner: noop,
     showWebAlert: async message => records.push(["notice", message]),
     window: { location: { reload: () => records.push(["reload"]) } },
-    setTimeout: cb => cb(), fetchExistingUploadNames: async () => new Set(options.existing),
+    setTimeout: (cb, ms) => {
+      if (ms !== 5000) cb();
+      return 1;
+    },
+    clearTimeout: noop, fetchExistingUploadNames: async () => new Set(options.existing),
     convertEpubFile: async file => {
       if (options.convertFails) throw new Error("unreadable");
       return file;
@@ -56,15 +62,38 @@ async function run(options = {}) {
     },
     uploadFileHTTP: async file => records.push(["http-saved", file.name]),
     fetch: async (url, request) => {
-      assert.equal(url, "/api/prepare-uploaded-epub");
-      assert.equal(request.method, "POST");
-      records.push(["prepare", request.body.get("path")]);
-      if (options.cancel) {
-        state.handleCancelUploadModal();
-        assert.equal(request.signal.aborted, true);
-        throw new Error("aborted");
+      assert.match(url, /^\/api\/prepare-uploaded-epub\?id=[a-f0-9]{16}$/);
+      const response = status => ({ ok: true, json: async () => ({ status }) });
+      if (request.method === "POST") {
+        records.push(["prepare", request.body.get("path")]);
+        assert.equal(jobs.has(url), false);
+        jobs.set(url, { polls: 0, cancelled: false });
+        if (options.cancel === "start") {
+          state.handleCancelUploadModal();
+          assert.equal(request.signal.aborted, true);
+          throw new Error("Aborted the start response");
+        }
+        if (options.skip) return { ok: false };
+        return response("queued");
       }
-      return { ok: !options.skip, json: async () => ({ status: "ready" }) };
+      const job = jobs.get(url);
+      assert.ok(job, "Poll and cancel address the upload's own job");
+      if (request.method === "DELETE") {
+        records.push(["cancel", url]);
+        job.cancelled = true;
+        return response("cancelling");
+      }
+      assert.equal(request.method, "GET");
+      assert.equal(request.cache, "no-store");
+      ++job.polls;
+      records.push(["poll", job.polls]);
+      if (options.pollFails || (options.pollTransient && job.polls === 1)) throw new Error("Disconnected");
+      if (options.cancel === "poll" && job.polls === 1) {
+        state.handleCancelUploadModal();
+        return response("preparing");
+      }
+      if (job.cancelled) return response("cancelled");
+      return response(job.polls === 1 ? "preparing" : "ready");
     },
   };
   vm.runInNewContext(settings + reserve + cancel + upload, state);
@@ -86,14 +115,14 @@ test("older preferences inherit the default and a remembered opt-out takes prece
 
 test("a slow capability response still prepares the saved optimized EPUB", async () => {
   const { records } = await run({ delayedStatus: true });
-  assert.deepEqual(records.map(([type]) => type), ["saved", "prepare", "reload"]);
+  assert.deepEqual(records.map(([type]) => type), ["saved", "prepare", "poll", "poll", "reload"]);
 });
 
 test("both transports prepare the final name after acknowledgement, before the next file", async () => {
   for (const http of [false, true]) {
     const { records } = await run({ http, existing: ["one.epub"], names: ["One.epub", "Two.txt"] });
     const saved = http ? "http-saved" : "saved";
-    assert.deepEqual(records, [[saved, "One (2).epub"], ["prepare", "/Books & Comics/One (2).epub"], [saved, "Two.txt"], ["reload"]]);
+    assert.deepEqual(records, [[saved, "One (2).epub"], ["prepare", "/Books & Comics/One (2).epub"], ["poll", 1], ["poll", 2], [saved, "Two.txt"], ["reload"]]);
   }
 });
 
@@ -113,9 +142,29 @@ test("unavailable preparation keeps both uploaded files and explains first-open 
   assert.match(records[4][1], /One\.epub\nTwo\.epub/);
 });
 
-test("cancelling during preparation keeps the saved book and stops a batch", async () => {
-  const { records, failed } = await run({ cancel: true, names: ["One.epub", "Two.epub"] });
+test("cancelling before the start reply or during preparation cancels the reader job", async () => {
+  for (const cancel of ["start", "poll"]) {
+    const { records, failed } = await run({ cancel, names: ["One.epub", "Two.epub"] });
+    assert.equal(failed.length, 0);
+    assert.equal(records.filter(([type]) => type === "saved").length, 1);
+    const types = records.map(([type]) => type);
+    assert.deepEqual(types, cancel === "start"
+      ? ["saved", "prepare", "cancel", "poll", "notice", "reload"]
+      : ["saved", "prepare", "poll", "cancel", "poll", "notice", "reload"]);
+    assert.match(records.at(-2)[1], /One\.epub is saved/);
+  }
+});
+
+test("transient status failure is retried before starting the next upload", async () => {
+  const { records, failed } = await run({ pollTransient: true, names: ["One.epub", "Two.txt"] });
   assert.equal(failed.length, 0);
-  assert.deepEqual(records.map(([type]) => type), ["saved", "prepare", "notice", "reload"]);
-  assert.match(records[2][1], /One\.epub is saved/);
+  assert.deepEqual(records.map(([type]) => type), ["saved", "prepare", "poll", "poll", "saved", "reload"]);
+});
+
+test("unconfirmed preparation requests cancellation and pauses the queue", async () => {
+  const { records, failed } = await run({ pollFails: true, names: ["One.epub", "Two.epub"] });
+  assert.equal(failed.length, 0);
+  assert.deepEqual(records.map(([type]) => type),
+    ["saved", "prepare", "poll", "poll", "poll", "cancel", "poll", "poll", "poll", "notice", "reload"]);
+  assert.match(records.at(-2)[1], /One\.epub is saved.*status was unavailable/);
 });

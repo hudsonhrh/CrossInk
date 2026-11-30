@@ -2,6 +2,7 @@
 
 #include "LibraryInputBuffer.h"
 #include "LibraryScanSleepToken.h"
+#include "RecentBadgeWork.h"
 
 using Type = LibraryInputBuffer::Type;
 
@@ -76,4 +77,25 @@ TEST(LibraryScanSleepTokenTest, DirtyAndCorruptedScansDoNotSkipReconciliation) {
   token.save(true);
   token.magic ^= 1;
   EXPECT_FALSE(token.consume(true));
+}
+
+TEST(RecentBadgeWorkTest, VisibleRowsNeverScheduleAnIdleRedraw) {
+  RecentBadgeWork work;
+  work.queueNeighbors(0, 5, 5);
+  EXPECT_FALSE(work.busy());
+  work.queueNeighbors(2, 3, 8);
+  ASSERT_EQ(work.takeNext(), 1);
+  ASSERT_EQ(work.takeNext(), 5);
+  EXPECT_FALSE(work.takeNext());
+}
+
+TEST(RecentBadgeWorkTest, AViewportChangeReplacesPendingNeighbors) {
+  RecentBadgeWork work;
+  work.queueNeighbors(0, 3, 8);
+  work.queueNeighbors(5, 3, 8);
+  ASSERT_EQ(work.takeNext(), 4);
+  EXPECT_FALSE(work.takeNext());
+  work.queueNeighbors(1, 1, 32);
+  work.reset();
+  EXPECT_FALSE(work.busy());
 }

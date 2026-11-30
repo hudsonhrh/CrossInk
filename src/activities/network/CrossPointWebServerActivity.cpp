@@ -107,6 +107,9 @@ void CrossPointWebServerActivity::onEnter() {
 }
 
 void CrossPointWebServerActivity::onExit() {
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  if (webServer) webServer->stopPreparation();
+#endif
   pluginevents::refreshSubscriptions();
   library::invalidateLibraryIndex();
   Activity::onExit();
@@ -405,6 +408,16 @@ bool CrossPointWebServerActivity::checkUploadCancellation() {
 }
 
 void CrossPointWebServerActivity::exitToOrigin() {
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  if (webServer && webServer->cancelPreparationForExit()) {
+    leaveRequested = true;
+    webServer->servicePreparation();
+    if (webServer->isPreparing()) {
+      updatePreparationDisplay();
+      return;
+    }
+  }
+#endif
   if (networkBootReady) {
     if (returnBookPath.empty()) {
       silentRestart();
@@ -435,9 +448,24 @@ void CrossPointWebServerActivity::stopWebServer() {
   webServer.reset();
 }
 
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+void CrossPointWebServerActivity::updatePreparationDisplay() {
+  const auto display = webServer->isPreparationCancelling() ? PreparationDisplay::Cancelling
+                       : webServer->isPreparing()           ? PreparationDisplay::Preparing
+                                                            : PreparationDisplay::None;
+  if (display == preparationDisplay) return;
+  {
+    RenderLock lock(*this, RenderLock::Mode::Try);
+    if (!lock.ownsLock()) return;
+    preparationDisplay = display;
+  }
+  requestUpdate();
+}
+#endif
+
 void CrossPointWebServerActivity::loop() {
-  if ((state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) &&
-      exitRequested()) {
+  if (leaveRequested || ((state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) &&
+      exitRequested())) {
     exitToOrigin();
     return;
   }
@@ -448,6 +476,19 @@ void CrossPointWebServerActivity::loop() {
     if (isApMode && dnsServer) {
       dnsServer->processNextRequest();
     }
+
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+    // Start queued work only after returning to the main loop's exclusive SD
+    // route. While it runs, service one HTTP request between input polls.
+    if (webServer) {
+      webServer->servicePreparation();
+      updatePreparationDisplay();
+      if (webServer->isPreparing()) {
+        webServer->handleClient();
+        return;
+      }
+    }
+#endif
 
     // STA mode: Monitor WiFi connection health
     if (!isApMode && webServer && webServer->isRunning()) {
@@ -518,6 +559,9 @@ void CrossPointWebServerActivity::loop() {
           exitToOrigin();
           return;
         }
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+        if (webServer->isPreparing()) break;
+#endif
       }
       lastHandleClientTime = millis();
     }
@@ -531,6 +575,17 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
     renderer.clearScreen();
     const auto pageHeight = renderer.getScreenHeight();
 
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+    if (preparationDisplay != PreparationDisplay::None) {
+      renderHeader();
+      const auto text = preparationDisplay == PreparationDisplay::Cancelling ? tr(STR_CANCELLING_EPUB)
+                                                                              : tr(STR_PREPARING_EPUB);
+      const int y = (pageHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, text);
+      const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_EXIT)), "", "", "");
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    } else
+#endif
     if (state == WebServerActivityState::SERVER_RUNNING) {
       renderServerRunning();
     } else {

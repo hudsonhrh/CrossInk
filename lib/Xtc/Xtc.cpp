@@ -9,6 +9,7 @@
 
 #include "Xtc/XtchCoverBand.h"
 
+#include <AtomicFile.h>
 #include <Bitmap.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -22,6 +23,12 @@
 #include <cstring>
 
 namespace {
+const atomic_file::Operations progressFileOps{
+    nullptr,
+    [](void*, const char* path) { return Storage.exists(path); },
+    [](void*, const char* path) { return Storage.remove(path); },
+    [](void*, const char* from, const char* to) { return Storage.rename(from, to); },
+};
 constexpr size_t BMP_2BIT_HEADER_SIZE = 70;
 constexpr uint8_t XTH_TO_BMP[4] = {3, 1, 2, 0};
 constexpr uint8_t XTH_TO_GRAY[4] = {255, 85, 170, 0};
@@ -892,6 +899,48 @@ xtc::XtcError Xtc::loadPageStreaming(uint32_t pageIndex,
     return xtc::XtcError::FILE_NOT_FOUND;
   }
   return const_cast<xtc::XtcParser*>(parser.get())->loadPageStreaming(pageIndex, callback, chunkSize);
+}
+
+bool Xtc::readProgress(const char* tag, uint32_t& page) const {
+  const std::string path = cachePath + "/progress.bin";
+  if (!atomic_file::recover(progressFileOps, path.c_str(), (path + ".bak").c_str())) {
+    LOG_ERR(tag, "Failed to recover XTC progress");
+    return false;
+  }
+  if (!Storage.exists(path.c_str())) return false;
+
+  HalFile file;
+  if (!Storage.openFileForRead(tag, path, file)) return false;
+  uint8_t data[4];
+  const bool read = file.size() == sizeof(data) && file.read(data, sizeof(data)) == sizeof(data);
+  const bool closed = file.close();
+  if (!read || !closed) {
+    LOG_ERR(tag, "Incomplete XTC progress read");
+    return false;
+  }
+  page = uint32_t(data[0]) | (uint32_t(data[1]) << 8) | (uint32_t(data[2]) << 16) | (uint32_t(data[3]) << 24);
+  return true;
+}
+
+bool Xtc::writeProgress(const uint32_t page) const {
+  const std::string path = cachePath + "/progress.bin";
+  const std::string backup = path + ".bak";
+  const std::string temporary = path + ".tmp";
+  if (!atomic_file::recover(progressFileOps, path.c_str(), backup.c_str())) {
+    LOG_ERR("XTR", "Failed to recover XTC progress before saving");
+    return false;
+  }
+  HalFile file;
+  if (!Storage.openFileForWrite("XTR", temporary, file)) return false;
+  uint8_t data[4];
+  writeLe32(data, page);
+  const bool synced = file.write(data, sizeof(data)) == sizeof(data) && file.sync();
+  const bool closed = file.close();
+  if (!synced || !closed || !atomic_file::publish(progressFileOps, path.c_str(), temporary.c_str(), backup.c_str())) {
+    LOG_ERR("XTR", "Failed to publish XTC progress");
+    return false;
+  }
+  return true;
 }
 
 uint8_t Xtc::calculateProgress(uint32_t currentPage) const {

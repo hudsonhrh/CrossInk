@@ -15,6 +15,8 @@ import os
 import re
 import gzip
 import hashlib
+import json
+import zlib
 import shutil
 import subprocess
 import tempfile
@@ -160,3 +162,42 @@ orig, comp = emit_gzip(os.path.join(JS_OUT, "jszip_minJs.generated.h"), "jszip_m
 print(f"{'jszip_minJs':18} {orig:>7}B -> {comp:>6}B gz")
 
 orig, comp = emit_gzip(os.path.join(OUT, "PluginHostJs.generated.h"), "PluginHostJs", read(WEB, "assets", "plugin-host.js"))
+
+# The native Poa dashboard POST body is a flash asset as well. Generate just
+# its JSON prefix, then append the per-chain variables on the device.
+query = " ".join(read(ROOT, "src", "network", "PoaDashboard.graphql").split())
+prefix = ('{"query":' + json.dumps(query, ensure_ascii=True) + ',"variables":').encode("ascii")
+compressor = zlib.compressobj(level=9, wbits=-15)
+packed = compressor.compress(prefix) + compressor.flush()
+emit_header(os.path.join(OUT, "PoaQuery.generated.h"), "PoaQuery", packed, original_len=len(prefix))
+print(f"{'PoaQuery':18} {len(prefix):>7}B -> {len(packed):>6}B deflate")
+
+# Share register save/restore and small functions across these size-heavy C3
+# screens and network handlers. Reader rendering keeps its normal optimization.
+if "Import" in globals():
+    Import("env")
+    if env.get("BOARD") and env.BoardConfig().get("build.mcu") == "esp32c3":
+        c3_size_flags = ["-Oz", "-msave-restore", "-flto", "-flto-partition=one",
+                         "-fno-inline-small-functions", "-fipa-pta"]
+
+        def link_c3_size(target, source, env):
+            # The framework appends -fno-lto after this pre-script. Enable
+            # the plugin at final link for the objects that carry LTO.
+            env.Replace(LINKFLAGS=[flag for flag in env["LINKFLAGS"] if flag != "-fno-lto"])
+            env.Append(LINKFLAGS=c3_size_flags)
+
+        def build_c3_size(node_env, node):
+            build_env = node_env.Clone()
+            build_env.Append(CXXFLAGS=c3_size_flags)
+            if node.name in ("PoaStats.cpp", "PoaStatsActivity.cpp"):
+                build_env.Append(CPPDEFINES=["POA_COMPACT_LOGS"])
+            return build_env.Object(node)
+
+        for unit in (
+            "network/PoaStats", "network/CrossPointWebServer", "network/WebDAVHandler",
+            "activities/home/PoaStatsActivity", "activities/home/HomeActivity", "activities/home/FileBrowserActivity",
+            "activities/library/LibraryActivity", "activities/reader/EpubReaderClippingListActivity",
+            "activities/settings/SettingsActivity",
+        ):
+            env.AddBuildMiddleware(build_c3_size, f"*src/{unit}.cpp")
+        env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", env.Action(link_c3_size, None))

@@ -962,14 +962,14 @@ bool ClippingStore::writeToFile(const Rewrite& rewrite) {
     newKeyLengths[i] = key.size();
   }
 
-  if (!f.sync()) {
+  const bool synced = f.sync();
+  const bool closed = f.close();
+  if (!synced || !closed) {
     LOG_ERR("CLIP", "Failed to sync clipping file: %s", tmpPath.c_str());
-    f.close();
     if (source) source.close();
     Storage.remove(tmpPath.c_str());
     return false;
   }
-  f.close();
   if (source) source.close();
 
   const bool replacingDestination = Storage.exists(storeFilePath.c_str());
@@ -1065,8 +1065,8 @@ ClippingStore::ClippedBookStep ClippingStore::nextClippedEpub(uint64_t& position
 void ClippingStore::deleteForFilePath(const std::string& filePath, const std::string& bookType) {
   SyncFiles::removeAll(syncStatePath(filePath).c_str());
   const std::string path = storeFilePathForBook(filePath, bookType);
-  if (Storage.exists(path.c_str())) {
-    Storage.remove(path.c_str());
+  if (Storage.exists(path.c_str()) && !Storage.remove(path.c_str())) {
+    LOG_ERR("CLP", "Failed to delete clipping file: %s", path.c_str());
   }
 }
 

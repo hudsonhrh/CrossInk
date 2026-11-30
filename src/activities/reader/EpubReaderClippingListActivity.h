@@ -30,6 +30,7 @@ class EpubReaderClippingListActivity final : public Activity {
   int detailLinesPerPage = 0;
   bool longPressConfirmHandled = false;
   bool detailMode = false;
+  bool detailReadFailed = false;
   bool initialListRender = true;
   using UiApp = freeink::ui::FreeInkApp<20, 4>;
   freeink::ui::GfxRendererTarget uiTarget;

@@ -762,8 +762,15 @@ void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style
     const std::string_view displayValue = stripTrailingImportant(value);
     style.display = iequalsAscii(displayValue, "none")     ? CssDisplay::None
                     : iequalsAscii(displayValue, "inline") ? CssDisplay::Inline
-                                                           : CssDisplay::Block;
+                    : iequalsAscii(displayValue, "block")  ? CssDisplay::Block
+                                                           : CssDisplay::Other;
     style.defined.display = 1;
+  } else if (iequalsAscii(name, "visibility")) {
+    const auto visibility = stripTrailingImportant(value);
+    if (iequalsAscii(visibility, "hidden") || iequalsAscii(visibility, "visible")) {
+      style.visibilityHidden = iequalsAscii(visibility, "hidden");
+      style.defined.visibility = 1;
+    }
   } else if (iequalsAscii(name, "background-image")) {
     const auto image = trimCssWhitespace(stripTrailingImportant(value));
     const bool hasImage = hasBackgroundImageUrl(image);
@@ -1106,7 +1113,8 @@ bool CssParser::processRuleBlockWithStyle(std::string_view selectorGroup, const 
 
 // Main parsing entry point
 
-bool CssParser::loadFromStream(FsFile& source, const std::string_view baseDir) {
+bool CssParser::loadFromStream(FsFile& source, const std::string_view baseDir,
+                               const CancellationCheck* cancellation) {
   clearDiskRuleMemo();
   ruleLimitReached_ = false;
   if (!source) {
@@ -1228,6 +1236,7 @@ bool CssParser::loadFromStream(FsFile& source, const std::string_view baseDir) {
 
   char buffer[READ_BUFFER_SIZE];
   while (!stopParsing && source.available()) {
+    if (CancellationCheck::requested(cancellation)) return false;
     int bytesRead = source.read(buffer, sizeof(buffer));
     if (bytesRead <= 0) {
       LOG_ERR("CSS", "CSS source read failed before EOF");
@@ -1403,7 +1412,7 @@ bool CssParser::writeCssStylePayload(FsFile& file, const CssStyle& style) {
       !writeLength(style.paddingLeft) || !writeLength(style.paddingRight) || !writeLength(style.imageHeight) ||
       !writeLength(style.imageWidth) || !writeLength(style.fontSize) ||
       !writeByte(static_cast<uint8_t>(style.display)) ||
-      !writeByte(static_cast<uint8_t>(style.backgroundBlack ? 1 : 0)) ||
+      !writeByte((style.backgroundBlack ? 1 : 0) | (style.visibilityHidden ? 2 : 0)) ||
       !writeByte(static_cast<uint8_t>(style.verticalAlign)) || !writeByte(static_cast<uint8_t>(style.direction)) ||
       !writeByte(static_cast<uint8_t>(style.pageBreakBefore ? 1 : 0)) ||
       !writeByte(static_cast<uint8_t>(style.pageBreakAfter ? 1 : 0)) ||
@@ -1451,6 +1460,7 @@ bool CssParser::writeCssStylePayload(FsFile& file, const CssStyle& style) {
   if (style.defined.initialLetter) definedBits |= 1u << 28;
   if (style.defined.fontFamily) definedBits |= 1u << 29;
   if (style.defined.backgroundImage) definedBits |= 1u << 30;
+  if (style.defined.visibility) definedBits |= 1u << 31;
   return writeBytes(&definedBits, sizeof(definedBits)) && writeBytes(&style.fontFamily, sizeof(style.fontFamily));
 }
 
@@ -1486,7 +1496,9 @@ bool CssParser::readCssStylePayload(FsFile& file, CssStyle& style) {
   style.display = static_cast<CssDisplay>(displayVal);
   uint8_t backgroundBlackVal = 0;
   if (file.read(&backgroundBlackVal, 1) != 1) return false;
-  style.backgroundBlack = backgroundBlackVal != 0;
+  if (backgroundBlackVal > 3) return false;
+  style.backgroundBlack = (backgroundBlackVal & 1) != 0;
+  style.visibilityHidden = (backgroundBlackVal & 2) != 0;
   uint8_t verticalAlignVal = 0;
   if (file.read(&verticalAlignVal, 1) != 1) return false;
   style.verticalAlign = static_cast<CssVerticalAlign>(verticalAlignVal);
@@ -1559,6 +1571,7 @@ bool CssParser::readCssStylePayload(FsFile& file, CssStyle& style) {
   style.defined.floatLeft = (definedBits & 1u << 27) != 0;
   style.defined.initialLetter = (definedBits & 1u << 28) != 0;
   style.defined.fontFamily = (definedBits & 1u << 29) != 0;
+  style.defined.visibility = (definedBits & (1u << 31)) != 0;
   style.defined.backgroundImage = (definedBits & 1u << 30) != 0;
   if (file.read(&style.fontFamily, sizeof(style.fontFamily)) != sizeof(style.fontFamily)) return false;
   if (style.hasFontSize() && (!std::isfinite(style.fontSize.value()) || style.fontSize.value() <= 0 ||
@@ -1671,7 +1684,7 @@ bool CssParser::lookupRule(std::string_view selector, CssStyle& outStyle) const 
 
 bool CssParser::hasCache() const { return Storage.exists((cachePath + rulesCache).c_str()); }
 
-CssParser::CacheStatus CssParser::inspectCache() const {
+CssParser::CacheStatus CssParser::inspectCache(const CancellationCheck* cancellation) const {
   if (cachePath.empty() || !hasCache()) {
     return CacheStatus::Missing;
   }
@@ -1712,6 +1725,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     return CacheStatus::Invalid;
   }
   for (uint16_t i = 0; i < ruleCount; ++i) {
+    if (CancellationCheck::requested(cancellation)) return CacheStatus::Invalid;
     uint16_t selectorLen = 0;
     if (!readExact(&selectorLen, sizeof(selectorLen)) || selectorLen == 0 || selectorLen > MAX_SELECTOR_LENGTH ||
         !skipBytes(static_cast<size_t>(selectorLen) + CSS_FIXED_STYLE_BYTES)) {
@@ -1724,6 +1738,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     return CacheStatus::Invalid;
   }
   for (uint16_t i = 0; i < descendantCount; ++i) {
+    if (CancellationCheck::requested(cancellation)) return CacheStatus::Invalid;
     for (uint8_t selectorIndex = 0; selectorIndex < 2; ++selectorIndex) {
       uint16_t selectorLen = 0;
       if (!readExact(&selectorLen, sizeof(selectorLen)) || selectorLen == 0 || selectorLen > MAX_SELECTOR_LENGTH ||
@@ -1850,7 +1865,7 @@ void CssParser::deleteCache() const {
   Storage.remove((cachePath + rulesCacheBackup).c_str());
 }
 
-bool CssParser::saveToCache(const bool complete, const bool terminal) const {
+bool CssParser::saveToCache(const bool complete, const bool terminal, const CancellationCheck* cancellation) const {
   clearDiskRuleMemo();
   if (cachePath.empty()) {
     return false;
@@ -1868,7 +1883,8 @@ bool CssParser::saveToCache(const bool complete, const bool terminal) const {
   }
 
   bool writeOk = true;
-  auto writeBytes = [&file, &writeOk](const void* data, const size_t len) -> bool {
+  auto writeBytes = [&](const void* data, const size_t len) -> bool {
+    if (CancellationCheck::requested(cancellation)) writeOk = false;
     if (!writeOk) return false;
     if (len == 0) return true;
     if (file.write(reinterpret_cast<const uint8_t*>(data), len) != len) {
@@ -1905,7 +1921,7 @@ bool CssParser::saveToCache(const bool complete, const bool terminal) const {
   }
   const SelectorEntry zeroEntry{0, 0};
   for (uint16_t i = 0; i < ruleCount; ++i) {
-    writeBytes(&zeroEntry, sizeof(zeroEntry));
+    if (!writeBytes(&zeroEntry, sizeof(zeroEntry))) break;
   }
 
   // Write each simple rule: selector string + CssStyle fields
@@ -1974,7 +1990,8 @@ bool CssParser::saveToCache(const bool complete, const bool terminal) const {
     return false;
   }
 
-  if (!file.close()) {
+  const bool closed = file.close();
+  if (!closed || CancellationCheck::requested(cancellation)) {
     Storage.remove(tmpPath.c_str());
     return false;
   }

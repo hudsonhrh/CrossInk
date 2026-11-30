@@ -147,20 +147,8 @@ float loadXtcProgressPercent(const RecentBook& book) {
     return -1.0f;
   }
 
-  FsFile file;
-  if (!Storage.openFileForRead("RBPR", xtc.getCachePath() + "/progress.bin", file)) {
-    return -1.0f;
-  }
-
-  uint8_t data[4];
-  const int bytesRead = file.read(data, sizeof(data));
-  file.close();
-  if (bytesRead != 4) {
-    return -1.0f;
-  }
-
-  const uint32_t currentPage = static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
-                               (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+  uint32_t currentPage = 0;
+  if (!xtc.readProgress("RBPR", currentPage)) return -1.0f;
   return clampProgressPercent(static_cast<float>(xtc.calculateProgress(currentPage)));
 }
 

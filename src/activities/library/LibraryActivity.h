@@ -6,9 +6,11 @@
 #include <LibraryIndexFile.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "LibraryInputBuffer.h"
+#include "RecentBadgeWork.h"
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
 #include "activities/home/FinishedBookCache.h"
@@ -40,6 +42,7 @@ class LibraryActivity final : public Activity {
   }
   void simulatorOpenContextMenu() { showBookActionMenu(selection - CONTROL_COUNT); }
   bool simulatorReadBook(int row, RecentBook& book) { return readBook(row, book); }
+  bool simulatorRowShowsFinishedBadge(uint16_t row);
   void simulatorSetView(uint8_t method, bool reverse, const std::string& search = "") {
     sort = static_cast<Sort>(method);
     descending = reverse;
@@ -98,8 +101,8 @@ class LibraryActivity final : public Activity {
   bool scanFailed = false;
   StrId scanFailureText = StrId::STR_LIBRARY_SCAN_FAILED;
   bool filterFailed = false;
-  bool pendingCacheDeletedFeedback = false;
-  unsigned long cacheDeletedFeedbackShowTime = 0;
+  std::optional<StrId> actionFeedback;
+  unsigned long actionFeedbackShowTime = 0;
   std::string query;
   // Searches and filters keep one bit per indexed book plus a running count per
   // 256-book block: about 4 KiB at the format ceiling, where a u16 per match
@@ -126,6 +129,9 @@ class LibraryActivity final : public Activity {
   // Index ordinals survive sort/filter changes and are reset on rebuild.
   // Recents use path hashes in a separate key space. RenderLock protects both.
   FinishedBookCache finishedCache;
+  RecentBadgeWork recentBadgeWork;
+  uint32_t recentBadgeIdleSince = 0;
+  void resolveRecentBadgeWhileIdle();
 
   static void listScreen(UiApp::ScreenType& screen, void* user);
   static void onDeleteEvent(const freeink::ui::ActionEvent& event, void* user);

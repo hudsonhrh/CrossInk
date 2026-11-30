@@ -20,6 +20,130 @@ history when Reading Stats sync is enabled for the matching account. It is never
 merged into `global_stats.bin`, uploaded as device history, or exported through
 Nearby. Existing stats/cache versions stay unchanged; no cache reset is needed.
 
+## Poa dashboard cache v10
+
+`/.crosspoint/poa_dashboard_v6_{ar,gn}` and their `.b` alternate slots
+retain last-good Arbitrum and Gnosis data independently. Each file begins with
+four little-endian u32 values. The v10 marker (0x504F4114 for Arbitrum or
+0x504F4115 for Gnosis) precedes the sequence number, summary CRC32, and CRC32
+of the first 12 bytes. Readers try the newest valid slot first and accept
+v9 (0x504F4112/13), v8 (0x504F4110/11), v7 (0x504F410E/0F), and v6 (0x504F410C/0D) in the same slots.
+
+The 8,304-byte summary matches v9. Bit 15 in an organization's review count
+marks a lower bound, and v10 uses bit 14 to mark cached review items.
+The remaining bits hold the observed count. The three bytes at offset
+7485 store the total slot length as a little-endian u24.
+
+| Summary offset | Field |
+| --- | --- |
+| 7472 | u32 registry index time in UTC epoch seconds |
+| 7476 | u32 Arbitrum activity source block |
+| 7480 | u32 Gnosis activity source block |
+| 7484 | u8 distinct wallet count from the two samples |
+| 7485 | u24 total slot length |
+| 7488 | Task counts: u32 UTC index time, u32 block, u16 created, u16 completed, u8 flags, 3 padding bytes |
+| 7504 | Paid bounties: u64 nanodollars, u32 remainder in billionths of a nanodollar, u32 UTC index time, u32 block, u8 flags, 3 padding bytes |
+| 7528 | Claimed distributions: same layout as paid bounties |
+| 7552 | Open bounties: same layout as paid bounties |
+| 7576 | u32 other chain index block from the same open bounty refresh, followed by 4 padding bytes |
+| 7584 | Six 120-byte finance records, in organization order |
+
+Each measure has independent coverage. Flag bit 0 means known and bit 1
+means a lower bound. Finance first appears in v9, Open bounties in v8, and
+task counts and paid cash in v7. The next refresh writes v10 to the inactive
+slot. Prior detail offsets are versioned and require no manual migration.
+
+Each finance record stores five u64 nanodollar fields (Executor, TaskManager,
+combined held, paid Merkle revenue, and active claimable revenue). A positive
+sum below a nanodollar is encoded as 1 so the display still indicates a
+positive amount below one cent. Three pairs of u32 UTC index time and u32
+index block cover holdings, revenue, and shares respectively. A pair of
+zeros means unavailable. The remaining fields are a u32 percentage scaled
+by 10,000, two NUL-terminated 24-byte amounts (your shares and the total
+supply), a one-byte shared-pot flag, and three padding bytes.
+
+Each held amount comes from a complete JSON-RPC batch sequence on the
+expected chain at the canonical indexed block hash. The total combines
+Executor and TaskManager balances and counts a shared address once. It
+includes native xDAI on Gnosis alongside supported stablecoins. Native
+Arbitrum ETH and the PaymentManager pot are outside that total. Merkle
+revenue independently sums actual PaymentManager claims, with remaining
+claimable cash derived from active rounds only. The firmware checks the
+indexed round counter and consecutive IDs. It supports up to 16 rounds per
+organization. The participation percentage divides the matched wallet's
+org-scoped share balance by the org's total supply using integer arithmetic.
+The display floors to four decimal places, indicates positive smaller
+fractions, and leaves the percentage unavailable when supply is zero.
+Numbers that outgrow the share amount fields display in scientific notation.
+If a source fails, its last-good fields retain their original timestamps.
+
+Counts use the highest indexed task ID across every project in each manager,
+including deleted projects. Task IDs start at zero and increase by one per
+creation. Completed counts subtract unique non-completed task IDs, including
+cancelled tasks. Incomplete or saturated task queries retain the last saved
+counts when available. The query supports up to 64 managers per chain, 128
+projects per manager, and 999 non-completed tasks per chain, subject to the
+existing JSON memory budget. The counts can hold up to 65,535 per chain.
+A completed task's positive ERC-20 bounty
+is paid by TaskManager as part of completion. PaymentManager distributions
+contribute their accumulated `totalClaimed`, including finalized distributions.
+Each cash source reads up to 129 rows per chain, with a full page indicating a
+lower bound. USDC and supported bridged USDC, BREAD, and native or wrapped xDAI
+use a fixed USD value of one dollar per unit. Native xDAI is eligible only on
+Gnosis distributions. Display sums keep sub-cent carry and show whole cents.
+Participation mints, deposits, unclaimed allocations, and Solidarity flows
+are outside the paid total.
+
+The separate Open bounties measure reads positive supported ERC-20 offers
+on tasks indexed as Open in non-deleted projects, across all organizations.
+It uses the same fixed USD equivalents and precision as paid task bounties.
+Deadline-based takeover of an assigned task leaves the task outside this
+measure. Both saved source blocks must match the same refresh pair before
+the total can be shown. A missing, failed, or out-of-sync projection leaves
+the headline unavailable. A full page can show a positive lower bound,
+and only complete coverage can display zero.
+
+Only the Arbitrum payload stores the union and both source blocks. Both blocks
+must match the saved activity snapshots before the union can be used. The
+activity flags in those snapshots indicate capped samples. Without a matching
+union, the largest available chain count is a lower bound. If both samples
+are complete and one is empty, that count is exact.
+
+Detail records follow the summary. Each has a u32 body CRC32, u16 body size,
+u8 organization index and u8 entry index. The entry ranges are 0 for the
+organization, 1–4 for tasks, 5–7 for organization proposals, and 8–10 for
+personal ballots. Entries 11–16 store up to six submitted tasks to review per
+organization. The body begins with copies of the two indexes, four
+one-byte flags (submission metadata, clipped text, on-chain deadline, and
+unknown bounty decimals), two padding bytes, a u32 UTC epoch date, and the
+u32 block number of the containing summary. The date gives the deadline on tasks and the latest indexed member activity on
+organization records. Fixed NUL-terminated project (65 bytes), payout symbol
+(20), payout amount (80), and bounty (92) fields follow. A leading `+` marks a
+chain-checked bounty. Its text is a formatted amount and symbol for known
+tokens, or a base-unit integer when token decimals are unknown. Earlier v6
+bounty strings are hidden until refreshed. The rest of each record remains readable.
+The remaining bytes store up to 4,096 bytes of NUL-terminated UTF-8 text.
+Review records begin with a task title followed by a newline and indexed
+description. A byte 0x1E at the start of a line introduces the indexed
+submitted work. Review totals count all attributable rows in
+the existing 65-row chain sample. A full chain sample marks counts as lower
+bounds, and the list discloses when it shows fewer items than the count.
+A v9 or older positive count without records remains visible and asks for a
+dashboard refresh to load the list.
+
+The inactive slot receives staged detail records with an invalid header.
+The summary is synced before publishing the checked header. A failed section
+can carry forward detail from the previous checked slot for its retained rows.
+A broken record displays unavailable text and a torn slot falls back to the
+other valid slot. HTTPS bodies use bounded temporary files and the firmware
+removes them when refresh ends. Opening a detail reads only from SD.
+
+Each chain can fall back to its v5 or v4 slots. v5 retains the combined
+adoption figures, and v4 preserves per-chain activity and its flags. The
+legacy `poa_stats_v1.bin` and `.bak` can still supply registry counts. Opening
+these caches works offline. Their summary rows remain readable and their
+descriptions become available on refresh. No cache reset is required.
+
 ## Bookmark file safety
 
 Bookmark files under `/.crosspoint/bookmarks/` retain their existing binary
@@ -589,7 +713,7 @@ if (parsedSize != fileSize) {
 
 ## `reader_settings.bin`
 
-### Version 16
+### Version 17
 
 Each EPUB cache directory may contain `reader_settings.bin`. Missing files mean
 the book uses global Reader settings and the default auto-page-turn interval.
@@ -614,6 +738,11 @@ Version 11 appends the image-grayscale toggle after the mask and moves the SD-fo
 mask bit from 18 to 19. Older records retain their existing overrides and inherit
 the global image-grayscale setting. This drawing-only setting does not invalidate
 EPUB layout or image caches.
+Version 17 appends `u8 wordHoldAction` when the book overrides the global
+Long-press Text setting. Books that use the global setting are still saved as
+version 16. Versions 1–16 inherit the global action. This setting does not
+affect EPUB layout caches.
+
 Version 16 appends `u8 ruledLines` (0 Off, 1 Light, 2 Medium, 3 Dark), with override bit 24. Older books inherit the global setting. Changing the shade redraws the page using its existing layout.
 
 Version 15 appends `u8 twoToneTextAA` (0 off, 1 on), with override bit 23. Older records inherit the global EEGO text AA quality. Changing it preserves the EPUB layout cache.
@@ -634,7 +763,7 @@ fallback successfully opens a difficult book.
 
 ```c++
 struct ReaderSettingsBin {
-    u8 version; // 16
+    u8 version; // 16 or 17
     u8 flags;   // bit 0 = at least one custom reader field, bit 1 = custom auto-page-turn interval, bit 2 = render mode override, bit 3 = dictionary font override, bit 4 = Safe Mode override
     u16 autoPageTurnSeconds;
     u8 renderMode; // 0 = CrossInk Default, 1 = Balanced, 2 = Light
@@ -668,6 +797,7 @@ struct ReaderSettingsBin {
     u8 textDarkness; // 0 Normal, 1 Dark, 2 Darker; override bit 22
     u8 twoToneTextAA; // 0 off, 1 on; override bit 23
     u8 ruledLines; // 0 Off, 1 Light, 2 Medium, 3 Dark; override bit 24
+    u8 wordHoldAction; // version 17 only: 0 Look Up, 1 Clip, 2 Ask
 };
 ```
 
@@ -978,6 +1108,21 @@ override a surviving versioned slot on re-upgrade. Export or back up both slots
 before switching firmware. This change does not invalidate EPUB layout caches.
 TXT and XTC progress formats are unchanged.
 
+### EPUB `progress-path.bin`
+
+This optional file in an EPUB cache lets progress sync find the book without
+walking the SD card. It uses the SyncFiles format with a trailing CRC. The
+payload is a one-byte version (1) and a length-prefixed absolute EPUB path
+(`uint16` length followed by at most 1024 bytes). Progress is still validated
+from the existing save slots. Sync checks that the stored path hashes to the
+cache directory and that the EPUB exists.
+
+CrossInk records the path on progress writes and updates it on in-app moves
+and renames. When a usable older cache lacks a valid path, sync can rediscover
+it by walking the card and repair the association for later runs. Orphan lookups are
+remembered in retained memory until the card is reconciled, files change
+through the reader, or the reader cold-boots after external card edits.
+
 ## Reading-stat device ownership
 
 Reading stats now use device-qualified paths. The qualifier is the same hardware
@@ -1205,9 +1350,30 @@ through cache cleanup, so measurement and drawing use the same glyph substitutio
 The new identity rebuilds existing full and partial layouts for these families;
 body-only and built-in font identities stay unchanged. No binary payload changes.
 
+On X3 and X4, larger EPUB text uses the loaded bitmap. A larger SD font no
+longer participates in the reader font identity, so cached layouts that used
+one rebuild automatically.
+
+## Inline EPUB image pixel cache (`.pxc`)
+
+Inline images use separate target-sized Gray (`_gray_v4.pxc`) and monochrome
+(`_mono_v1.pxc`) cache identities. Both use the existing 2-bit packed rows;
+monochrome stores only black (0) and white (3), including in Night Mode. Older
+pixel-cache names are ignored and can be regenerated without invalidating
+chapter layout or reading progress. Optimizer sidecars are only usable for Gray
+and at their exact dimensions; mismatches fall back to the source EPUB image.
+
 ## `section.bin`
 
-### Version 115 (current development)
+### Version 118 (current release)
+
+Complete sections use version 118 and partial sections use `0xE7`. Block-styled spans can affect pagination. In the optional per-word font-size byte, bits 0–5 store the point size, bit 6 marks a black background on the preceding space, and bit 7 hides the glyphs while retaining their layout width.
+
+The stored word-layout identity also rebuilds older non-Light layouts on
+bitmap-only devices and older publisher-styled, non-Light layouts on
+scalable-font devices. The header and page payloads keep the same format.
+
+### Version 115
 
 Ruled prose centers the regular ascender-to-baseline band between rules. The binary layout matches version 114. Complete sections use version 115 and suspended sections use `0xE4`.
 
@@ -2137,6 +2303,16 @@ are rejected. Boot selects the highest fully valid generation. Generations do
 not wrap; exhausting u32 rejects a further update. A successful update requires
 a restart before another operation or activation of its new mapping.
 
+Local-only packs use an optional 256-byte header at bank offset 256. It shares
+the entry format, generation, and CRC rules of the first header, but uses
+`CIHX` version 1 and has zero at offset 24. Its entries begin immediately after
+the ordinary payloads, and both headers together describe at most ten packs.
+The legacy `CIHP` header describes only the ordinary prefix. Installing either
+kind writes and verifies all payloads before programming the original `CIHP`
+commit marker. If the optional header or its data fails validation, only the
+legacy prefix is exposed. Older firmware can still read the prefix; rewriting
+the bank with older firmware drops the extension without deleting its SD sources.
+
 ## OPDS server filenames
 
 Each server in `/.crosspoint/opds.json` stores `filenameFormat` (`author_title` or
@@ -2329,6 +2505,10 @@ publication; partial marker writes cannot authorize reuse. Existing layouts rema
 unchanged during unchanged terminal reuse or a retry that is still transiently
 partial. Source/version invalidation rebuilds CSS and refreshes layouts under the
 existing invalid-cache policy. Progress files are unaffected.
+
+### CSS rules cache revision 25
+
+The defined-property mask uses bit 31 for CSS visibility. In the background byte, bit 0 indicates black and bit 1 indicates hidden text. Older rules rebuild on reopen.
 
 ### CSS rules cache revision 24
 

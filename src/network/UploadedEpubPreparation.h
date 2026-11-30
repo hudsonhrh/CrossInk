@@ -5,6 +5,18 @@
 
 namespace uploadedepub {
 
+enum class Status { Idle, Queued, Running, Ready, Failed, Cancelled };
+
+constexpr bool active(Status status) { return status == Status::Queued || status == Status::Running; }
+
+constexpr bool validJobId(std::string_view id) {
+  if (id.size() != 16) return false;
+  for (const char c : id) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
 constexpr size_t MAX_PATH_BYTES = 1023;
 
 inline bool isCanonicalPath(std::string_view path) {

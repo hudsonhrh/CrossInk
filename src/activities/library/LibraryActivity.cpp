@@ -166,6 +166,7 @@ void LibraryActivity::onEnter() {
 }
 
 void LibraryActivity::onExit() {
+  recentBadgeWork.reset();
   pendingInput.clear();
   index.close();
   filterBits.reset();
@@ -465,6 +466,7 @@ bool LibraryActivity::readIndexedBook(const uint16_t ordinal, library::ClixRecor
 }
 
 void LibraryActivity::applyFilter() {
+  recentBadgeWork.reset();
   filteredCount = 0;
   filterFailed = false;
   filterBits.reset();
@@ -585,6 +587,7 @@ void LibraryActivity::applyFilter() {
 }
 
 void LibraryActivity::resetViewport() {
+  recentBadgeWork.reset();
   swipeDelete.close();
   selection = rowCount() || !mappedInput.hasTouchHardware() ? CONTROL_COUNT : 3;
   showSelection = !mappedInput.hasTouchHardware();
@@ -622,6 +625,7 @@ void LibraryActivity::openDialog(std::unique_ptr<Activity>&& child, ActivityResu
   pendingInput.clear();
   touchTracking = false;
   app.clearTapFlash();
+  recentBadgeWork.reset();
   startActivityForResult(std::move(child), [this, handler = std::move(handler)](const ActivityResult& result) {
     RenderLock lock;
     ignoreConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
@@ -637,6 +641,7 @@ void LibraryActivity::openBook(const int row) {
   RecentBook book;
   if (!readBook(row, book)) return;
   app.clearTapFlash();
+  recentBadgeWork.reset();
   index.close();
   onSelectBook(book.path);
 }
@@ -895,17 +900,23 @@ void LibraryActivity::loop() {
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
   inputOverflow = false;
-  if (pendingCacheDeletedFeedback && millis() - cacheDeletedFeedbackShowTime >= ACTION_FEEDBACK_MS) {
-    pendingCacheDeletedFeedback = false;
+  if (actionFeedback && millis() - actionFeedbackShowTime >= ACTION_FEEDBACK_MS) {
+    actionFeedback.reset();
     requestUpdate();
   }
   LibraryInputBuffer::Event input;
   if (pendingInput.pop(input)) {
+    recentBadgeIdleSince = millis();
     handleInput(input);
     return;
   }
   // Prepare at most one cover between input checks, then repaint the completed page.
-  if (!pendingCacheDeletedFeedback && gridEnabled()) loadGridPageCovers();
+  if (!actionFeedback) {
+    if (gridEnabled())
+      loadGridPageCovers();
+    else
+      resolveRecentBadgeWhileIdle();
+  }
 }
 
 void LibraryActivity::handleInput(const LibraryInputBuffer::Event& input) {
@@ -993,6 +1004,7 @@ void LibraryActivity::handleInput(const LibraryInputBuffer::Event& input) {
       gridProgressRow = -1;
       loadGridProgress();
     } else {
+      recentBadgeWork.reset();
       listNav.top = topIndex;
       const int page = listNav.pageRowsFor(rowCount());
       listNav.scrollBy(swipe == MappedInputManager::SwipeDir::Up ? page : -page, rowCount());
@@ -1015,6 +1027,7 @@ void LibraryActivity::handleInput(const LibraryInputBuffer::Event& input) {
   }
   const int count = rowCount() + CONTROL_COUNT;
   const auto move = [this](const int next) {
+    recentBadgeWork.reset();
     swipeDelete.close();
     if (!showSelection) {
       showSelection = true;
@@ -1063,9 +1076,38 @@ static uint32_t recentFinishedKey(const std::string& path) {
   return static_cast<uint32_t>(std::hash<std::string>{}(path)) | (uint32_t{1} << 31);
 }
 
+void LibraryActivity::resolveRecentBadgeWhileIdle() {
+  // The pending mask was produced by the last completed list frame. Work
+  // stays on the main task and keeps RenderLock for one book, so folder and
+  // stats reads never compete with the renderer or outlive this activity.
+  if (!uiReady || sort != Sort::RecentlyRead || SETTINGS.libraryHideFinishedBooks || touchTracking || actionFeedback ||
+      !recentBadgeWork.busy()) {
+    return;
+  }
+  constexpr uint32_t idleDelayMs = 160;
+  if (static_cast<uint32_t>(millis() - recentBadgeIdleSince) < idleDelayMs) return;
+  if (mappedInput.hasPendingActivity()) return;
+
+  const auto row = recentBadgeWork.takeNext();
+  const auto& books = RECENT_BOOKS.getBooks();
+  if (row) {
+    const auto slot = library::recentHistoryRow(*row, books.size(), recentRows, recentCount, descending);
+    if (slot == UINT16_MAX) return;
+    const auto& path = books[slot].path;
+    if (UITheme::getFileIcon(path) != UIIcon::Book) return;
+    const auto key = recentFinishedKey(path);
+    bool finished = false;
+    if (!finishedCache.lookup(key, finished)) {
+      finished = BookActions::isBookCompletedForList(path);
+      finishedCache.store(key, finished);
+    }
+  }
+}
+
 void LibraryActivity::onFrontlightPanelClosed() {
   // The panel's Reading Stats page can set or clear a book's finished date.
   // ActivityManager calls this while it already holds the render lock.
+  recentBadgeWork.reset();
   finishedCache.clear();
   if (SETTINGS.libraryHideFinishedBooks) {
     reloadAfterBookAction();
@@ -1078,13 +1120,21 @@ void LibraryActivity::listScreen(UiApp::ScreenType& screen, void* user) {
   static_cast<LibraryActivity*>(user)->buildListScreen(screen);
 }
 
+#ifdef SIMULATOR
+bool LibraryActivity::simulatorRowShowsFinishedBadge(const uint16_t row) {
+  fui::ListItem item{};
+  provideRow(this, row, item);
+  return item.icon.data == listIconFor(UIIcon::BookCheck, 32).data;
+}
+#endif
+
 void LibraryActivity::provideRow(void* user, const uint16_t row, fui::ListItem& item) {
   auto* self = static_cast<LibraryActivity*>(user);
   const bool recent = self->sort == Sort::RecentlyRead;
   const uint16_t ordinal = recent ? UINT16_MAX : self->ordinalForRow(row);
   library::ClixRecord record{};
-  const bool available = recent ? self->readBook(row, self->rowScratch)
-                                : self->readIndexedBook(ordinal, record, self->rowScratch, false);
+  const bool available =
+      recent ? self->readBook(row, self->rowScratch) : self->readIndexedBook(ordinal, record, self->rowScratch, false);
   if (!available) {
     item.label = tr(STR_LIBRARY_UNAVAILABLE);
     item.enabled = false;
@@ -1117,7 +1167,9 @@ void LibraryActivity::provideRow(void* user, const uint16_t row, fui::ListItem& 
     auto& path = self->rowScratch.path;
     const uint32_t key = recent ? recentFinishedKey(path) : ordinal;
     bool finished = false;
-    if (!self->finishedCache.lookup(key, finished)) {
+    // Alignment can measure rows above the viewport. Read a cold recent badge
+    // only when producing this viewport, so the first panel update has its icon.
+    if (!self->finishedCache.lookup(key, finished) && (!recent || row >= self->topIndex)) {
       // The filename has already been used to choose the icon, so the same
       // field can hold the full path on a cache miss.
       if (recent || self->index.readPath(record, path)) {
@@ -1356,6 +1408,10 @@ void LibraryActivity::buildListScreen(UiApp::ScreenType& screen) {
     FilenameUiFontScope fonts(uiTarget, renderer);
     screen.list(props);
   }
+  if (sort == Sort::RecentlyRead && !SETTINGS.libraryHideFinishedBooks && listNav.trusts(props.count)) {
+    static_assert(RecentBooksStore::MAX_RECENT_BOOKS <= RecentBadgeWork::CAPACITY);
+    recentBadgeWork.queueNeighbors(props.topIndex, listNav.inputPageRows(), props.count);
+  }
 }
 
 void LibraryActivity::buildGrid(UiApp::ScreenType& screen) {
@@ -1524,6 +1580,7 @@ bool LibraryActivity::loadGridCover(const int row) {
 
 void LibraryActivity::render(RenderLock&&) {
   uiReady = false;
+  recentBadgeWork.reset();
   if (initialScanPending) {
     drawScanScreen(tr(STR_LIBRARY_SCANNING));
     return;
@@ -1536,6 +1593,8 @@ void LibraryActivity::render(RenderLock&&) {
                                   3 * HEADER_CONTROL_SIZE + 2 * HEADER_CONTROL_GAP + headerControlRightInset() + 10);
     else
       GUI.drawHeader(renderer, header, tr(STR_LIBRARY));
+    // Only the finally drawn viewport can schedule checks.
+    recentBadgeWork.reset();
     renderUiApp(app, uiTarget);
     topIndex = listNav.top;
     if (!listNav.consumeRebuildNeeded()) break;
@@ -1561,11 +1620,12 @@ void LibraryActivity::render(RenderLock&&) {
                                 (FOOTER_HEIGHT + renderer.getLineHeight(SMALL_FONT_ID)) / 2,
                             footer);
   // drawPopup() refreshes the panel itself; avoid repeating the same frame.
-  if (pendingCacheDeletedFeedback) {
-    GUI.drawPopup(renderer, tr(STR_BOOK_CACHE_DELETED));
+  if (actionFeedback) {
+    GUI.drawPopup(renderer, I18N.get(*actionFeedback));
   } else {
     renderer.displayBuffer();
   }
+  recentBadgeIdleSince = millis();
 }
 
 void LibraryActivity::promptDeleteBook(const RecentBook& book) {
@@ -1575,9 +1635,9 @@ void LibraryActivity::promptDeleteBook(const RecentBook& book) {
       return;
     }
 
-    BookActions::clearFileMetadata(path);
-    if (!Storage.remove(path.c_str())) {
-      LOG_ERR("LIB", "Failed to delete file: %s", path.c_str());
+    if (!BookActions::deleteFile(path)) {
+      actionFeedback = StrId::STR_DELETE_FILE_FAILED;
+      actionFeedbackShowTime = millis();
       return;
     }
     // A deleted book has nothing left to upload or pull.
@@ -1690,8 +1750,8 @@ void LibraryActivity::showBookActionMenu(const size_t bookIndex, const bool igno
                                   if (!BookActions::clearBookCache(book.path)) {
                                     LOG_ERR("LIB", "Failed to clear book cache for: %s", book.path.c_str());
                                   } else {
-                                    pendingCacheDeletedFeedback = true;
-                                    cacheDeletedFeedbackShowTime = millis();
+                                    actionFeedback = StrId::STR_BOOK_CACHE_DELETED;
+                                    actionFeedbackShowTime = millis();
                                   }
                                 }
                                 reloadAfterBookAction();

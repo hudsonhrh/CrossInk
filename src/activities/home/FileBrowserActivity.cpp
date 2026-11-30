@@ -483,12 +483,16 @@ void FileBrowserActivity::promptDeleteFile(const std::string& fullPath, const st
       return;
     }
 
-    library::invalidateLibraryIndex();
-    BookActions::clearFileMetadata(fullPath);
-    if (!Storage.remove(fullPath.c_str())) {
-      LOG_ERR("FileBrowser", "Failed to delete file: %s", fullPath.c_str());
+    if (!BookActions::deleteFile(fullPath)) {
+      {
+        RenderLock lock(*this);
+        BookActions::drawToast(renderer, tr(STR_DELETE_FILE_FAILED));
+      }
+      delay(1000);
+      requestUpdate();
       return;
     }
+    library::invalidateLibraryIndex();
     // A deleted book has nothing left to upload or pull.
     SyncPending::removePath(fullPath);
     BookSyncFile::onDeleted(fullPath);

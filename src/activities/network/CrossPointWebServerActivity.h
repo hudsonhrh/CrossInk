@@ -50,6 +50,11 @@ class CrossPointWebServerActivity final : public Activity {
   // Performance monitoring
   unsigned long lastHandleClientTime = 0;
   bool leaveRequested = false;
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  enum class PreparationDisplay { None, Preparing, Cancelling };
+  PreparationDisplay preparationDisplay = PreparationDisplay::None;
+  void updatePreparationDisplay();
+#endif
 
   // Sustained WiFi-loss tracking; abandon only after WIFI_ABANDON_MS.
   int consecutiveDisconnects = 0;
@@ -88,6 +93,9 @@ class CrossPointWebServerActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  bool requiresExclusiveStorageLoop() const override { return webServer && webServer->isPreparing(); }
+#endif
   bool skipLoopDelay() override { return webServer && webServer->isRunning(); }
   bool preventAutoSleep() override { return webServer && webServer->isRunning(); }
 };

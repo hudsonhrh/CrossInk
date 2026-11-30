@@ -53,6 +53,12 @@ Layout layout(const Rect& header) {
           actionX + actionWidth + titleGap};
 }
 
+Layout layout(const Rect& header, int verticalOffset) {
+  Layout back = layout(header);
+  back.iconRect.y += effectiveVerticalOffset(back, header, verticalOffset);
+  return back;
+}
+
 Rect standardHeaderRect(const GfxRenderer& renderer) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   return UITheme::getHeaderRect(renderer, metrics.headerHeight);
@@ -114,9 +120,7 @@ void draw(GfxRenderer& renderer, const Rect& header, const char* title, const bo
 void draw(GfxRenderer& renderer, fui::GfxRendererTarget& target, const Rect& header, const char* title,
           const bool readerContext, const int rightReserve, const char* subtitle, const int verticalOffset,
           const bool showStatus) {
-  Layout back = layout(header);
-  const int offset = effectiveVerticalOffset(back, header, verticalOffset);
-  back.iconRect.y += offset;
+  const Layout back = layout(header, verticalOffset);
   // Keep the status row on the same baseline as Home. The optional offset only
   // adds breathing room below it for the navigation icon and title.
   GUI.drawHeader(renderer, header, "", subtitle, readerContext, showStatus);
@@ -156,8 +160,7 @@ void drawCompact(GfxRenderer& renderer, const char* title, const bool readerCont
 const int TRAILING_ACTION_RESERVE = actionSize + titleGap;
 
 void drawTrailingIcon(GfxRenderer& renderer, const Rect& header, const freeink::Icon& icon, const int verticalOffset) {
-  Layout back = layout(header);
-  back.iconRect.y += effectiveVerticalOffset(back, header, verticalOffset);
+  const Layout back = layout(header, verticalOffset);
   const int x = header.x + header.width - back.iconRect.width + (back.iconRect.width - icon.w) / 2;
   const int y = back.iconRect.y + (back.iconRect.height - icon.h) / 2;
   auto target = makeUiTarget(renderer);

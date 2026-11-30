@@ -6,61 +6,104 @@
 #include <cctype>
 #include <string_view>
 
-#include "ClippingPreview.h"
-
 namespace ClipTextBuilder {
 namespace {
 
 bool hasEmSpace(const char* word) { return word[0] == '\xe2' && word[1] == '\x80' && word[2] == '\x83'; }
 
-size_t spaceLength(const std::string_view word, size_t i) {
-  const char c = word[i];
+size_t spaceLength(std::string_view text) {
+  if (text.empty()) return 0;
+  const auto c = static_cast<unsigned char>(text[0]);
   if (c == ' ' || c == '\r' || c == '\n' || c == '\t') return 1;
-  return clippingPreview::utf8SpaceLength(word.data() + i, word.size() - i);
+  if (c == 0xC2 && text.size() >= 2 && static_cast<unsigned char>(text[1]) == 0xA0) return 2;
+  if (c == 0xE2 && text.size() >= 3 && static_cast<unsigned char>(text[1]) == 0x80) {
+    const auto last = static_cast<unsigned char>(text[2]);
+    if (last == 0x83 || last == 0xAF) return 3;
+  }
+  return 0;
 }
 
-// The caller has removed leading whitespace. Copy ordinary UTF-8 in runs
-// directly into the reserved clipping, retaining repeated authored ASCII spaces.
-bool appendWordText(std::string& text, const std::string_view word) {
-  size_t runStart = 0;
+std::string_view trimWordSpaces(std::string_view word) {
+  while (const size_t length = spaceLength(word)) word.remove_prefix(length);
+  while (!word.empty()) {
+    const size_t size = word.size();
+    if (spaceLength(word.substr(size - 1)) == 1) {
+      word.remove_suffix(1);
+    } else if (size >= 2 && spaceLength(word.substr(size - 2)) == 2) {
+      word.remove_suffix(2);
+    } else if (size >= 3 && spaceLength(word.substr(size - 3)) == 3) {
+      word.remove_suffix(3);
+    } else {
+      break;
+    }
+  }
+  return word;
+}
+
+// Append straight into the reserved clipping, retaining authored ASCII spaces
+// and collapsing other whitespace only within this word. The caller passes
+// a nonempty, trimmed fragment, so a text run is emitted before the first gap.
+void appendWordText(std::string& output, std::string_view word) {
+  size_t run = 0;
   for (size_t i = 0; i < word.size();) {
-    const size_t length = spaceLength(word, i);
+    const size_t length = spaceLength(word.substr(i));
     if (length == 0) {
       ++i;
       continue;
     }
-    text.append(word.data() + runStart, i - runStart);
-    if (word[i] == ' ' || text.back() != ' ') text += ' ';
+    output.append(word.data() + run, i - run);
+    if (word[i] == ' ' || output.back() != ' ') output += ' ';
     i += length;
-    runStart = i;
+    run = i;
   }
-  text.append(word.data() + runStart, word.size() - runStart);
-  const bool trailingSpace = text.back() == ' ';
-  while (text.back() == ' ') text.pop_back();
-  return trailingSpace;
+  output.append(word.data() + run, word.size() - run);
 }
 
-bool attachedInReadingOrder(const WordRef& previous, const WordRef& word) {
-  if (previous.pageIdx != word.pageIdx) return false;
-  // RTL selection visits the same block boundaries in reverse order.
-  if (previous.pageWordIndex + 1 == word.pageWordIndex) return word.attachedToPrevious;
-  return word.pageWordIndex + 1 == previous.pageWordIndex && previous.attachedToPrevious;
+bool areWordsVisuallyAttached(const WordRef& previousWord, const WordRef& word) {
+  if (word.pageIdx != previousWord.pageIdx || word.y != previousWord.y) return false;
+
+  int tolerance = 2;
+  // Positive tracking adds space between style fragments as well as within them.
+  // Only relax the tolerance for consecutive words of the same layout block.
+  if (previousWord.pageWordIndex + 1 == word.pageWordIndex && word.followsWordInBlock) {
+    tolerance += word.trackingJoinSlack;
+  } else if (word.pageWordIndex + 1 == previousWord.pageWordIndex && previousWord.followsWordInBlock) {
+    tolerance += previousWord.trackingJoinSlack;
+  } else {
+    return false;
+  }
+
+  if (word.x >= previousWord.x) {
+    return word.x <= previousWord.x + previousWord.w + tolerance;
+  }
+  return previousWord.x <= word.x + word.w + tolerance;
+}
+
+bool hasLayoutSpaceBetween(const WordRef& previousWord, const WordRef& word) {
+  // Layout ordinals remain consecutive across line wraps on the same page.
+  if (word.pageIdx != previousWord.pageIdx) return false;
+
+  // Selection traverses RTL rows in reverse, but the space flag follows layout order.
+  if (previousWord.pageWordIndex + 1 == word.pageWordIndex) return word.hasSpaceBefore;
+  return word.pageWordIndex + 1 == previousWord.pageWordIndex && previousWord.hasSpaceBefore;
 }
 
 std::string_view selectedWordText(const ClipWordStore& wordStore, const WordRef& word,
-                                  const SelectionBounds* selectionBounds) {
+                                  const SelectionBounds* selectionBounds, bool& includesWordEnd) {
   const bool isFirstBound = selectionBounds && word.pageIdx == selectionBounds->firstPageIdx &&
                             word.pageWordIndex == selectionBounds->firstPageWordOrdinal;
   const bool isLastBound = selectionBounds && word.pageIdx == selectionBounds->lastPageIdx &&
                            word.pageWordIndex == selectionBounds->lastPageWordOrdinal;
   if (!selectionBounds || (!isFirstBound && !isLastBound)) {
+    includesWordEnd = word.textLength != 0;
     return {wordStore.text(word), word.textLength};
   }
 
   const size_t textLength = word.textLength;
   const size_t begin = isFirstBound ? std::min<size_t>(selectionBounds->firstWordByteOffset, textLength) : 0;
   const size_t end = isLastBound ? std::min<size_t>(selectionBounds->lastWordByteEndOffset, textLength) : textLength;
-  if (end < begin) return {};
+  if (end <= begin) return {};
+  includesWordEnd = end == textLength;
   return {wordStore.text(word) + begin, end - begin};
 }
 
@@ -153,49 +196,60 @@ ClippingResult build(const ClipWordStore& wordStore, const uint16_t* wordOrder, 
   }
 
   const WordRef* previousWord = nullptr;
+  bool previousEndsWithHyphen = false;
   bool previousInsertedHyphen = false;
   bool previousTrailingSpace = false;
 
   for (int orderIdx = fromOrder; orderIdx <= toOrder; ++orderIdx) {
     const WordRef& word = words[wordOrder[orderIdx]];
     if (!isSelectedTableWord(word, tableSelection)) continue;
-    auto selected = selectedWordText(wordStore, word, selectionBounds);
-    size_t leadingBytes = 0;
-    while (leadingBytes < selected.size()) {
-      const size_t length = spaceLength(selected, leadingBytes);
-      if (length == 0) break;
-      leadingBytes += length;
-    }
-    selected.remove_prefix(leadingBytes);
-    if (selected.empty()) {
-      previousTrailingSpace |= leadingBytes != 0;
+    bool includesWordEnd = false;
+    const auto selected = selectedWordText(wordStore, word, selectionBounds, includesWordEnd);
+    auto wordText = trimWordSpaces(selected);
+    if (wordText.empty()) {
+      if (!selected.empty()) {
+        previousTrailingSpace = true;
+        previousEndsWithHyphen = false;
+        previousInsertedHyphen = false;
+      }
       continue;
     }
+    const bool hadLeadingSpace = wordText.data() != selected.data();
+    const bool hasTrailingSpace = wordText.data() + wordText.size() != selected.data() + selected.size();
+    // A partial selection can itself end at an authored hyphen. The layout
+    // hyphen is present only when the selected bytes reach the token's end.
+    const bool endsWithHyphen = !wordText.empty() && wordText.back() == '-';
+    const bool insertedHyphen = word.endsWithInsertedHyphen && includesWordEnd && endsWithHyphen;
+    if (insertedHyphen) wordText.remove_suffix(1);
 
-    const bool paragraphStart =
-        previousWord && (hasEmSpace(wordStore.text(word)) || word.paragraphStart ||
-                         (word.pageIdx == previousWord->pageIdx && word.y > previousWord->y + previousWord->h));
-    if (previousWord && !text.empty() && !previousInsertedHyphen) {
-      if (paragraphStart) {
-        text += '\n';
-      } else {
-        // A literal hyphen can also be a legal wrap point inside a compound word.
-        const bool wrappedHyphen = text.back() == '-' &&
-                                   (previousWord->pageIdx != word.pageIdx || previousWord->y != word.y) &&
-                                   (previousWord->sourceEnd == UINT32_MAX || word.sourceStart == UINT32_MAX ||
-                                    previousWord->sourceEnd == word.sourceStart) &&
-                                   !std::ispunct(static_cast<unsigned char>(selected.front()));
-        if (previousTrailingSpace || leadingBytes != 0 ||
-            (!wrappedHyphen && !attachedInReadingOrder(*previousWord, word))) {
-          text += ' ';
+    if (!wordText.empty()) {
+      if (!previousInsertedHyphen) {
+        const bool yGap =
+            previousWord && word.pageIdx == previousWord->pageIdx && word.y > previousWord->y + previousWord->h;
+        const bool paragraphStart = previousWord && (hasEmSpace(wordStore.text(word)) || word.paragraphStart || yGap);
+        const bool hasSpace =
+            previousTrailingSpace || hadLeadingSpace || (previousWord && hasLayoutSpaceBetween(*previousWord, word));
+        // At a line wrap, source offsets distinguish an authored space from a compound word.
+        const bool joinsAuthoredHyphen = previousWord && previousEndsWithHyphen && !hasSpace &&
+                                         (previousWord->pageIdx != word.pageIdx || previousWord->y != word.y) &&
+                                         (previousWord->sourceEnd == UINT32_MAX || word.sourceStart == UINT32_MAX ||
+                                          previousWord->sourceEnd == word.sourceStart) &&
+                                         !std::ispunct(static_cast<unsigned char>(wordText.front()));
+
+        if (paragraphStart) {
+          text += '\n';
+        } else if (!text.empty() && !joinsAuthoredHyphen) {
+          const bool attached = previousWord && areWordsVisuallyAttached(*previousWord, word);
+          if (hasSpace || !attached) text += ' ';
         }
       }
+      appendWordText(text, wordText);
     }
-    previousTrailingSpace = appendWordText(text, selected);
-    const bool includesWordEnd = selected.data() + selected.size() == wordStore.text(word) + word.textLength;
-    previousInsertedHyphen = word.endsWithInsertedHyphen && includesWordEnd && text.back() == '-';
-    if (previousInsertedHyphen) text.pop_back();
+
     previousWord = &word;
+    previousEndsWithHyphen = endsWithHyphen;
+    previousInsertedHyphen = insertedHyphen;
+    previousTrailingSpace = hasTrailingSpace;
   }
 
   ClippingResult result{std::move(text),

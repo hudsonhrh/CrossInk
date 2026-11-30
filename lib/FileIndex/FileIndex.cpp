@@ -627,11 +627,13 @@ bool FileIndex::writeOffsets(BuildState& bs, uint32_t recordCount) {
 
         while (ok && (ia < lenA || ib < lenB)) {
           if (!haveA && ia < lenA) {
-            ok = readTieOffsetAt(in, base + ia, offsetA) && readNameAt(bs.idxTmp, offsetA, bs.nameA.get(), NAME_BUF_SIZE);
+            ok = readTieOffsetAt(in, base + ia, offsetA) &&
+                 readNameAt(bs.idxTmp, offsetA, bs.nameA.get(), NAME_BUF_SIZE);
             haveA = ok;
           }
           if (ok && !haveB && ib < lenB) {
-            ok = readTieOffsetAt(in, base + lenA + ib, offsetB) && readNameAt(bs.idxTmp, offsetB, bs.nameB.get(), NAME_BUF_SIZE);
+            ok = readTieOffsetAt(in, base + lenA + ib, offsetB) &&
+                 readNameAt(bs.idxTmp, offsetB, bs.nameB.get(), NAME_BUF_SIZE);
             haveB = ok;
           }
           if (!ok) break;

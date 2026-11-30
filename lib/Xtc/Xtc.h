@@ -132,6 +132,9 @@ class Xtc {
                                   std::function<void(const uint8_t* data, size_t size, size_t offset)> callback,
                                   size_t chunkSize = 1024) const;
 
+  bool readProgress(const char* tag, uint32_t& page) const;
+  bool writeProgress(uint32_t page) const;
+
   // Progress calculation
   uint8_t calculateProgress(uint32_t currentPage) const;
 

@@ -24,6 +24,8 @@ struct portMUX_TYPE {};
   }
 #endif
 
+enum class StrId : uint16_t;
+
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
 
@@ -181,7 +183,7 @@ class ActivityManager {
   // Returns true only when sleep rendered a known complete B/W frame.
   bool goToSleep(bool fromTimeout = false);
   void goToBoot();
-  void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);
+  void goToFullScreenMessage(StrId title, StrId message);
   void goToCrashReport();
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE,
               HalDisplay::RefreshMode initialRefreshMode = HalDisplay::FAST_REFRESH);
@@ -225,6 +227,7 @@ class ActivityManager {
   bool handleShortcutAction(CrossPointSettings::SHORT_PWRBTN action);
   bool handleQuickLockUnlock(QuickLockTrigger trigger);
   void persistGlobalSettings();
+  void setFadingFix(bool enabled);
   bool beginGlobalSettingsEdit();
   void endGlobalSettingsEdit();
   void notifyInputLockChanged(bool locked);

@@ -1,6 +1,7 @@
 #include "ReadingStatsUtils.h"
 
 #include <HalClock.h>
+#include <stdio.h>
 #ifdef SIMULATOR
 #include <ctime>
 #endif

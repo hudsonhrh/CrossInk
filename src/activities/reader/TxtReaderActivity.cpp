@@ -73,12 +73,16 @@ size_t unfinishedWindowSuffix(const uint8_t* buffer, size_t size) {
   return tail - utf8SafeTruncateBuffer(reinterpret_cast<const char*>(buffer + size - tail), tail);
 }
 
+}  // namespace
+
 // The caller owns a writable, NUL-terminated chunk. Temporary terminators
 // let both measuring and ruled-row layout use it without copying paragraph tails.
-size_t parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, size_t fileSize, int linesPerPage,
-                         GfxRenderer& renderer, int fontId, int vw, std::vector<std::string>* outLines,
-                         int8_t characterSpacing, int ruledViewportHeight, int requestedHeight) {
+size_t TxtReaderActivity::parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, size_t fileSize,
+                                            int linesPerPage, GfxRenderer& renderer, int fontId, int vw,
+                                            std::vector<PageLine>* outLines, int8_t characterSpacing,
+                                            int ruledViewportHeight, int requestedHeight) {
   if (chunkSize < fileSize - fileOffset) chunkSize -= unfinishedWindowSuffix(buffer, chunkSize);
+  if (outLines) outLines->reserve(linesPerPage);
   size_t pos = 0;
   int lineCount = 0;
   while (pos < chunkSize && lineCount < linesPerPage) {
@@ -94,18 +98,19 @@ size_t parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, s
     do {
       char* line = reinterpret_cast<char*>(buffer + pos);
       const size_t length = wrappedLineLength(line, contentEnd - pos, renderer, fontId, vw, characterSpacing);
+      RuledLineLayout row{requestedHeight, 0};
       if (ruledViewportHeight >= 0) {
         const char next = line[length];
         line[length] = '\0';
-        const int height = ReaderRuling::textRow(renderer, fontId, line, requestedHeight, characterSpacing).height;
+        row = ReaderRuling::textRow(renderer, fontId, line, requestedHeight, characterSpacing);
         line[length] = next;
-        if (lineCount > 0 && height > ruledViewportHeight) {
+        if (lineCount > 0 && row.height > ruledViewportHeight) {
           buffer[contentEnd] = terminator;
           return pos;
         }
-        ruledViewportHeight = std::max(0, ruledViewportHeight - height);
+        ruledViewportHeight = std::max(0, ruledViewportHeight - row.height);
       }
-      if (outLines) outLines->emplace_back(line, length);
+      if (outLines) outLines->push_back({std::string(line, length), row});
       ++lineCount;
       pos += length;
       if (pos < contentEnd && buffer[pos] == ' ') ++pos;
@@ -117,6 +122,7 @@ size_t parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, s
   return pos;
 }
 
+namespace {
 int getReaderLineHeight(const GfxRenderer& renderer, const int fontId) {
   return std::max(1, static_cast<int>(renderer.getLineHeight(fontId) * SETTINGS.getReaderLineCompression() + 0.5f));
 }
@@ -840,7 +846,7 @@ bool TxtReaderActivity::buildPageIndex() {
   return offset == fileSize;
 }
 
-size_t TxtReaderActivity::wrapPage(uint8_t* buffer, size_t length, size_t offset, std::vector<std::string>* lines) {
+size_t TxtReaderActivity::wrapPage(uint8_t* buffer, size_t length, size_t offset, std::vector<PageLine>* lines) {
   buffer[length] = '\0';
   if (renderer.isSdCardFont(cachedFontId)) {
     renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer), /*styleMask=*/0x01);
@@ -907,7 +913,6 @@ void TxtReaderActivity::render(RenderLock&&) {
 
 void TxtReaderActivity::renderPage() {
   const GfxRenderer::TextDarknessScope darkness(renderer, SETTINGS.textDarkness);
-  const int lineHeight = cachedRowHeight;
   const int contentWidth = viewportWidth;
 
   const ReaderRuling ruling{SETTINGS.ruledLines, cachedOrientedMarginLeft, contentWidth,
@@ -915,10 +920,7 @@ void TxtReaderActivity::renderPage() {
   // Render text lines with alignment
   auto renderLines = [&]() {
     int y = cachedOrientedMarginTop;
-    for (const auto& line : currentPageLines) {
-      const auto row = SETTINGS.ruledLines ? ReaderRuling::textRow(renderer, cachedFontId, line.c_str(), lineHeight,
-                                                                   cachedCharacterSpacing)
-                                           : RuledLineLayout{lineHeight, 0};
+    for (const auto& [line, row] : currentPageLines) {
       if (!line.empty()) {
         const int x = lineOriginX(renderer, line.c_str(), cachedFontId, cachedOrientedMarginLeft, contentWidth,
                                   cachedParagraphAlignment, cachedCharacterSpacing);
@@ -937,7 +939,7 @@ void TxtReaderActivity::renderPage() {
   // Scan mode records the shaped glyphs without drawing. Position and row
   // metrics are only needed after the glyphs have been prepared.
   for (const auto& line : currentPageLines) {
-    renderer.drawText(cachedFontId, 0, 0, line.c_str());
+    renderer.drawText(cachedFontId, 0, 0, line.text.c_str());
   }
   scope.endScanAndPrewarm();
   if (showOpeningFeedback()) renderer.clearScreen(ReaderUtils::readerBackgroundColor());
@@ -952,7 +954,7 @@ void TxtReaderActivity::renderPage() {
 
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing && renderer.supportsTextGrayscale();
   if (pageToneHistory.advanceTo(needsTextGrayscale ? ReaderUtils::PageTone::GrayText
-                                                       : ReaderUtils::PageTone::Monochrome)) {
+                                                   : ReaderUtils::PageTone::Monochrome)) {
     pagesUntilFullRefresh = std::min(pagesUntilFullRefresh, 1);
   }
   const bool deferred = needsTextGrayscale && ReaderUtils::displayDeferredGrayscale(renderer, pagesUntilFullRefresh,
@@ -1281,7 +1283,7 @@ bool TxtReaderActivity::drawCurrentPageToBuffer(const std::string& filePath, Gfx
   }
 
   // Load the page lines from file
-  std::vector<std::string> pageLines;
+  std::vector<PageLine> pageLines;
   const size_t fileSize = txt.getFileSize();
   size_t offset = savedOffset;
   if (offset >= fileSize) {
@@ -1312,11 +1314,7 @@ bool TxtReaderActivity::drawCurrentPageToBuffer(const std::string& filePath, Gfx
   renderer.clearScreen(ReaderUtils::readerBackgroundColor());
   const ReaderRuling ruling{SETTINGS.ruledLines, marginLeft, vw, marginTop + vh, SETTINGS.lineHeightPercent};
   int y = marginTop;
-  for (const auto& line : pageLines) {
-    const auto row = SETTINGS.ruledLines
-                         ? ReaderRuling::textRow(renderer, fontId, line.c_str(), lineHeight,
-                                                 SETTINGS.characterSpacingLevel(SETTINGS.characterSpacing))
-                         : RuledLineLayout{lineHeight, 0};
+  for (const auto& [line, row] : pageLines) {
     if (!line.empty()) {
       const int x = lineOriginX(renderer, line.c_str(), fontId, marginLeft, vw, paragraphAlignment,
                                 SETTINGS.characterSpacingLevel(SETTINGS.characterSpacing));

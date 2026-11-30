@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <string>
 
 class OtaUpdater {
@@ -13,7 +14,20 @@ class OtaUpdater {
   size_t totalSize = 0;
 
  public:
+  // Progress covers both staging and flashing. A zero total is indeterminate.
+  struct Progress {
+    size_t processed = 0;
+    size_t total = 0;
+    int percentage() const {
+      if (total == 0) return -1;
+      if (processed >= total) return 100;
+      return static_cast<int>(static_cast<uint64_t>(processed) * 100 / total);
+    }
+  };
   using ProgressCallback = void (*)(void* ctx);
+
+  // Read on the install thread and publish a copy to the renderer.
+  Progress currentProgress() const { return {processedSize, totalSize}; }
 
   enum OtaUpdaterError {
     OK = 0,
@@ -30,11 +44,6 @@ class OtaUpdater {
   };
 
   size_t getOtaSize() const { return otaSize; }
-
-  // Progress work covers both staging and flashing so it never moves backwards.
-  size_t getProcessedSize() const { return processedSize; }
-
-  size_t getTotalSize() const { return totalSize; }
 
   OtaUpdater() = default;
   bool isUpdateNewer() const;

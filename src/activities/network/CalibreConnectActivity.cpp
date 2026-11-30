@@ -12,6 +12,7 @@
 #include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
 #include "components/CompactHeader.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -53,6 +54,9 @@ void CalibreConnectActivity::onEnter() {
 }
 
 void CalibreConnectActivity::onExit() {
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  if (webServer) webServer->stopPreparation();
+#endif
   library::invalidateLibraryIndex();
   Activity::onExit();
 
@@ -111,12 +115,45 @@ void CalibreConnectActivity::stopWebServer() {
   }
 }
 
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+void CalibreConnectActivity::updatePreparationDisplay() {
+  const bool active = webServer->isPreparing();
+  const bool cancelling = webServer->isPreparationCancelling();
+  if (active == preparing && cancelling == cancellingPreparation) return;
+  {
+    RenderLock lock(*this, RenderLock::Mode::Try);
+    if (!lock.ownsLock()) return;
+    preparing = active;
+    cancellingPreparation = cancelling;
+  }
+  requestUpdate();
+}
+#endif
+
 void CalibreConnectActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    exitRequested = true;
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) exitRequested = true;
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  if (preparing && TouchHeaderBackButton::wasTapped(mappedInput, renderer)) exitRequested = true;
+  if (webServer && exitRequested && webServer->cancelPreparationForExit()) {
+    webServer->servicePreparation();
+    updatePreparationDisplay();
+    if (webServer->isPreparing()) return;
+  }
+#endif
+  if (exitRequested) {
+    finish();
+    return;
   }
 
   if (webServer && webServer->isRunning()) {
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+    webServer->servicePreparation();
+    updatePreparationDisplay();
+    if (webServer->isPreparing()) {
+      webServer->handleClient();
+      return;
+    }
+#endif
     const unsigned long timeSinceLastHandleClient = millis() - lastHandleClientTime;
     if (lastHandleClientTime > 0 && timeSinceLastHandleClient > 100) {
       LOG_DBG("CAL", "WARNING: %lu ms gap since last handleClient", timeSinceLastHandleClient);
@@ -126,6 +163,9 @@ void CalibreConnectActivity::loop() {
     constexpr int MAX_ITERATIONS = 80;
     for (int i = 0; i < MAX_ITERATIONS && webServer->isRunning(); i++) {
       webServer->handleClient();
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+      if (webServer->isPreparing()) break;
+#endif
       if ((i & 0x07) == 0x07) {
         esp_task_wdt_reset();
       }
@@ -175,6 +215,22 @@ void CalibreConnectActivity::render(RenderLock&&) {
 
   renderer.clearScreen();
 
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  if (preparing) {
+    if (mappedInput.hasTouchHardware()) {
+      TouchHeaderBackButton::drawCompact(renderer, tr(STR_CALIBRE_WIRELESS));
+    } else {
+      CompactHeader::drawTitle(renderer, tr(STR_CALIBRE_WIRELESS));
+    }
+    const auto text = cancellingPreparation ? tr(STR_CANCELLING_EPUB) : tr(STR_PREPARING_EPUB);
+    const int y = safe.y + (pageHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+    renderer.drawCenteredText(UI_10_FONT_ID, y, text);
+    const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_EXIT)), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    renderer.displayBuffer(screenTransitionRefresh.modeFor(static_cast<uint8_t>(state)));
+    return;
+  }
+#endif
   CompactHeader::drawTitle(renderer, tr(STR_CALIBRE_WIRELESS));
   const auto height = renderer.getLineHeight(UI_10_FONT_ID);
   const auto top = safe.y + (pageHeight - height) / 2;

@@ -1,5 +1,6 @@
 #pragma once
 #include <ChunkedPageIndex.h>
+#include <Epub/RuledLineLayout.h>
 #include <Txt.h>
 
 #include <optional>
@@ -47,7 +48,11 @@ class TxtReaderActivity final : public Activity {
 
   // Streaming text reader - stores file offsets for each page
   ChunkedPageIndex<uint32_t> pageOffsets;
-  std::vector<std::string> currentPageLines;
+  struct PageLine {
+    std::string text;
+    RuledLineLayout row;
+  };
+  std::vector<PageLine> currentPageLines;
   int linesPerPage = 0;
   int viewportWidth = 0;
   bool initialized = false;
@@ -78,7 +83,7 @@ class TxtReaderActivity final : public Activity {
 
   void initializeReader();
   bool loadPageAtOffset(size_t offset);
-  size_t wrapPage(uint8_t* buffer, size_t length, size_t offset, std::vector<std::string>* lines);
+  size_t wrapPage(uint8_t* buffer, size_t length, size_t offset, std::vector<PageLine>* lines);
   bool buildPageIndex();
   struct IndexHeader;
   bool loadPageIndexCache(const IndexHeader& layout);
@@ -87,6 +92,10 @@ class TxtReaderActivity final : public Activity {
   bool appendPageOffset(uint32_t offset);
   int pageAtOffset(uint32_t offset) const;
   void invalidateTextLayout();
+  static size_t parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, size_t fileSize,
+                                  int linesPerPage, GfxRenderer& renderer, int fontId, int vw,
+                                  std::vector<PageLine>* outLines, int8_t characterSpacing, int ruledViewportHeight,
+                                  int requestedHeight);
   bool queueProgressSave();
   bool flushQueuedProgress();
   void saveProgressBeforeRestart();

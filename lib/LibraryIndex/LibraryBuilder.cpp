@@ -1,5 +1,9 @@
 #include "LibraryBuilder.h"
 
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SIMULATOR)
+#include <esp_attr.h>
+#endif
+
 #include <Arduino.h>
 #include <BufferedFile.h>
 #include <Epub.h>
@@ -906,14 +910,9 @@ void walk(WalkState& st, const std::string& path, const int depth) {
       st.failed = true;
       break;
     }
-    if (st.probe && (nameLength == 0 || st.nameBuf[0] == '\0')) {
-      // SdFat also reports zero for names that exceed the UTF-8 buffer.
-      // Let the staged walk keep its existing skip behavior.
-      st.probe->mismatch = true;
-      break;
-    }
-
-    if (st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf) || (isDir && isSystemDirectory(st.nameBuf))) continue;
+    // SdFat returns zero for names that do not fit its UTF-8 buffer.
+    if (nameLength == 0 || st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf) ||
+        (isDir && isSystemDirectory(st.nameBuf))) continue;
     const std::string name(st.nameBuf);
 
     if (isDir) {
@@ -947,10 +946,6 @@ void walk(WalkState& st, const std::string& path, const int depth) {
     // FAT allows 255 UTF-16 units, so a long Cyrillic or CJK filename can run
     // to ~765 UTF-8 bytes.
     if (size == 0 || name.size() > STAGE_NAME_BYTES || path.size() > FOLDER_PATH_BYTES) {
-      if (st.probe) {
-        st.probe->mismatch = true;
-        break;
-      }
       st.unreadableSkipped++;
       continue;
     }
@@ -1128,6 +1123,8 @@ bool canKeepIndex(const ClixHeader& header, const bool readMetadata) {
   stats.books = stats.unchanged = stats.metadataReused = count;
   stats.folders = scan.folderId;
   stats.enriched = scan.enriched;
+  stats.unreadableSkipped = scan.unreadableSkipped;
+  stats.unreadableSkipped = scan.unreadableSkipped;
   buildControl.progress.books = count;
   setBuildPhase(BuildPhase::Organizing);
   return InventoryResult::Unchanged;
@@ -2053,11 +2050,24 @@ static bool rebuildLibraryIndex(const char* rootPath, BuildStats& stats, const b
 
 namespace {
 std::atomic<bool> indexDirty{true};
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SIMULATOR)
+RTC_NOINIT_ATTR
+#endif
+uint32_t pathRevision;
+
+void advancePathRevision() { std::atomic_ref(pathRevision).fetch_add(1, std::memory_order_relaxed); }
+}  // namespace
+
+void invalidateLibraryIndex() {
+  advancePathRevision();
+  indexDirty.store(true, std::memory_order_relaxed);
 }
 
-void invalidateLibraryIndex() { indexDirty.store(true, std::memory_order_relaxed); }
-
 bool libraryIndexNeedsRefresh() { return indexDirty.load(std::memory_order_relaxed); }
+
+uint32_t libraryPathRevision() { return std::atomic_ref(pathRevision).load(std::memory_order_relaxed); }
+
+void resetLibraryPathRevision() { std::atomic_ref(pathRevision).store(0, std::memory_order_relaxed); }
 
 void restoreLibraryIndexAfterSleep() { indexDirty.store(false, std::memory_order_relaxed); }
 
@@ -2068,6 +2078,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   // Clear before scanning, not after: a file mutation during the scan must
   // survive as a request for another reconciliation. Builds are foreground-only.
   indexDirty.exchange(false, std::memory_order_relaxed);
+  advancePathRevision();
   buildControl = BuildControl{};
   buildControl.callbacks = callbacks;
   buildControl.lastPollMs = buildControl.lastProgressMs = millis();

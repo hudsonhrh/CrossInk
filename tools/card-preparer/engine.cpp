@@ -1,6 +1,6 @@
 // Native driver for the firmware cache builders. All storage is disposable.
 #include <Arduino.h>
-#include <ContentProtection.h>
+#include <EpubContentProtection.h>
 #include <Epub.h>
 #include <HalStorage.h>
 #include <Xtc.h>
@@ -44,8 +44,8 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
 // This engine has no credentials or decryption path. The CLI also checks ZIP
 // encryption flags before running it, including encrypted entries without XML.
 std::unique_ptr<freeink::content::ContentDecryptor> freeink::content::openProtectedBook(
-    const std::string& epubPath, std::string& error) {
-  ZipFile zip(epubPath);
+    const std::string& epubPath, std::string& error, const CancellationCheck* cancellation) {
+  ZipFile zip(epubPath, nullptr, cancellation);
   if (!zip.open()) {
     error = "unreadable EPUB";
     return nullptr;

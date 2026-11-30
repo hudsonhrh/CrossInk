@@ -423,7 +423,7 @@ function handleCancelUploadModal() {
   }
   // Process running: stop it, keep modal open for retry
   operationCancelled = true;
-  currentPreparation?.abort();
+  currentPreparation?.cancel();
   if (currentUploadWs) {
     currentUploadWs.close();
     currentUploadWs = null;
@@ -5379,18 +5379,65 @@ function uploadFileHTTP(file, onProgress, onComplete, onError) {
 }
 
 async function prepareUploadedEpub(path) {
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const url = "/api/prepare-uploaded-epub?id=" + id;
+  const request = async (method, options, controller = new AbortController()) => {
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(url, { method, ...options, signal: controller.signal });
+      if (!response.ok) return method === "POST" ? "failed" : null;
+      return (await response.json())?.status;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const pause = () => new Promise(resolve => setTimeout(resolve, 250));
+  const isActive = status => ["queued", "preparing", "cancelling"].includes(status);
+  const isTerminal = status => ["ready", "failed", "cancelled"].includes(status);
+  const start = new AbortController();
+  let cancelRequested = false;
+  let cancelConfirmed = false;
+  let cancelRequest = null;
+  let failures = 0;
+  const job = {
+    cancel() {
+      if (!cancelRequested) failures = 0;
+      cancelRequested = true;
+      if (!cancelConfirmed) cancelRequest ??= request("DELETE", { keepalive: true });
+      start.abort();
+    },
+  };
+  currentPreparation = job;
   try {
-    currentPreparation = new AbortController();
-    const response = await fetch("/api/prepare-uploaded-epub", {
-      method: "POST",
-      body: new URLSearchParams({ path }),
-      signal: currentPreparation.signal,
-    });
-    return response.ok && (await response.json()).status === "ready";
-  } catch {
-    return false;
+    let status = await request("POST", { body: new URLSearchParams({ path }) }, start);
+    // A missing start reply can still mean the reader has queued the job.
+    if (!isActive(status) && !isTerminal(status)) job.cancel();
+
+    while (!isTerminal(status)) {
+      if (cancelRequest) {
+        const cancellation = await cancelRequest;
+        if (isTerminal(cancellation)) return cancellation;
+        cancelConfirmed ||= cancellation === "cancelling";
+        cancelRequest = null;
+      }
+      await pause();
+      status = await request("GET", { cache: "no-store" });
+      if (isTerminal(status)) break;
+      if (status === "cancelling") cancelConfirmed = true;
+      if (isActive(status) && (!cancelRequested || cancelConfirmed)) {
+        failures = 0;
+      } else if (++failures === 3) {
+        if (cancelRequested) return "unconfirmed";
+        job.cancel();
+      }
+      // DELETE may arrive before POST. Retry while the ID is unconfirmed.
+      if (cancelRequested && !cancelConfirmed) job.cancel();
+    }
+    return status;
   } finally {
-    currentPreparation = null;
+    if (currentPreparation === job) currentPreparation = null;
   }
 }
 
@@ -5544,13 +5591,18 @@ async function uploadFile() {
 
     const onComplete = async () => {
       if (prepareFirstOpen && needsConversion && (await readerSupportsPreparation) && !operationCancelled) {
-        let prepared = false;
+        let preparation = "failed";
         if (conversionSucceeded) {
           progressText.textContent = `Uploaded. Preparing ${file.name} for first open…`;
           const path = currentPath.replace(/\/$/, "") + "/" + file.name;
-          prepared = await prepareUploadedEpub(path);
+          preparation = await prepareUploadedEpub(path);
         }
-        if (!prepared) unpreparedFiles.push(file.name);
+        if (preparation === "unconfirmed") {
+          await showWebAlert(`${file.name} is saved. Remaining uploads stopped because preparation status was unavailable. Retry after the reader returns to File Transfer.`);
+          window.location.reload();
+          return;
+        }
+        if (preparation !== "ready") unpreparedFiles.push(file.name);
       }
       if (operationCancelled) {
         // The transport already acknowledged this file before checking or preparing it.

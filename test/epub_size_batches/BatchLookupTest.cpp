@@ -1,5 +1,6 @@
 // The harness includes the production batch block; only storage/ZIP I/O is mocked.
 #include <ArenaVector.h>
+#include <CancellationCheck.h>
 
 #include <algorithm>
 #include <cassert>
@@ -14,7 +15,13 @@ void testLog(Args&&...) {}
 unsigned errors = 0;
 struct Input {
   size_t index = 0;
-  bool seek(size_t position) { index = position; return true; }
+  size_t count = 0;
+  bool failSeek = false;
+  bool seek(size_t position) {
+    index = position;
+    return !failSeek && position <= count;
+  }
+  size_t position() const { return index; }
 } spineIn;
 struct SpineEntry {
   std::string href;
@@ -23,6 +30,10 @@ bool readSpineEntryFrom(Input& input, size_t, SpineEntry& entry) {
   // Repeated paths span batches; reverse order exercises sorting.
   entry.href = std::to_string(101 - (input.index++ % 101));
   return true;
+}
+bool readSpineEntryChecked(Input& input, SpineEntry& entry, size_t fileSize) {
+  if (input.position() >= fileSize) return false;
+  return readSpineEntryFrom(input, fileSize, entry);
 }
 namespace FsHelpers {
 std::string normalisePath(const std::string& path) { return path; }
@@ -57,25 +68,45 @@ struct ZipFile {
   void close() { closed = true; }
 };
 
-bool runBatch(uint16_t spineCount, unsigned failAllocation = 0) {
+bool runBatch(uint16_t spineCount, unsigned failAllocation = 0, unsigned cancelAfter = 0, bool failSeek = false) {
+  unsigned remaining = cancelAfter;
+  const CancellationCheck checkpoint{&remaining, [](void* context) { return --*static_cast<unsigned*>(context) == 0; }};
+  const auto* cancellation = cancelAfter ? &checkpoint : nullptr;
   Arena metadataArena;
   metadataArena.failAllocation = failAllocation;
   ArenaVector<uint32_t> spineSizes(metadataArena);
   bool lowMemoryFailure = false, useBatchSizes = false;
-  constexpr size_t spineFileSize = 0;
+  bool filesClosed = false;
+  const auto closeBuildFiles = [&] { filesClosed = true; };
   ZipFile zip;
   constexpr uint16_t LARGE_SPINE_THRESHOLD = 300;
   // Generated directly from BookMetadataCache.cpp, including allocation/cleanup paths.
   auto run = [&]() -> bool {
+    spineIn = {};
+    spineIn.count = spineCount;
+    spineIn.failSeek = failSeek;
+    bool inputOk = true;
+    bool buildIoFailure = false;
+    const size_t spineInputSize = spineCount;
 #include "SizeLookup.inc"
+    assert(!buildIoFailure);
     return true;
   };
   const bool success = run();
+  if (cancelAfter) {
+    assert(!success && !lowMemoryFailure && zip.closed);
+    assert(zip.batchSizes.size() == (cancelAfter - 1) / 2048);
+    return false;
+  }
+  if (failSeek) {
+    assert(!success && filesClosed && zip.closed);
+    return false;
+  }
   if (failAllocation && spineCount >= LARGE_SPINE_THRESHOLD) {
     assert(!success && lowMemoryFailure && zip.closed);
     return false;
   }
-  assert(success && !lowMemoryFailure && !zip.closed);
+  assert(success && !lowMemoryFailure && !filesClosed && !zip.closed);
   if (spineCount < LARGE_SPINE_THRESHOLD) {
     assert(!useBatchSizes && zip.batchSizes.empty());
     return true;
@@ -96,5 +127,8 @@ int main() {
   for (uint16_t count : {299, 300, 2048, 2049, 4096, 5000, 65535}) assert(runBatch(count));
   assert(!runBatch(5000, 1));
   assert(!runBatch(5000, 2));
-  assert(errors == 2);
+  assert(!runBatch(5000, 0, 1));
+  assert(!runBatch(5000, 0, 2050));
+  assert(!runBatch(5000, 0, 0, true));
+  assert(errors == 3);
 }

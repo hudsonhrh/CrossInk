@@ -54,6 +54,7 @@ add_subdirectory(clip_word_store)
 add_subdirectory(clipping_detail)
 add_subdirectory(clipping_preview)
 add_subdirectory(clipping_store)
+add_subdirectory(hal_file_write_anchor)
 add_subdirectory(dict_layout)
 add_subdirectory(reader_progress_save_debouncer)
 add_subdirectory(calibre_progress)
@@ -89,6 +90,7 @@ add_subdirectory(xtc_navigation)
 add_subdirectory(touch_reader_preview)
 add_subdirectory(dictionary_word_parts)
 add_subdirectory(dictionary_lookup)
+add_subdirectory(lookup_history)
 add_subdirectory(ligature_guard)
 add_subdirectory(chapter_html_slim_parser)
 add_subdirectory(korean_line_breaking)
@@ -118,6 +120,7 @@ add_subdirectory(library_format)
 add_subdirectory(library_index_file)
 add_subdirectory(file_index)
 add_subdirectory(content_opf_parser)
+add_subdirectory(toc_spine_memo)
 add_subdirectory(adobe_font_obfuscation)
 add_subdirectory(library_builder)
 add_subdirectory(library_input_buffer)
@@ -139,11 +142,17 @@ add_subdirectory(interval_selection_layout)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME CrashTaskContextRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_crash_task_context.py)
+add_test(NAME EpubBookMetadataBounds
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_epub_book_metadata_bounds.py)
+add_test(NAME EpubMetadataBuildIo
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_epub_metadata_build_io.py)
 add_subdirectory(frontlight_settings_boot)
 add_subdirectory(eego_frontlight)
 add_subdirectory(eego_uid)
 add_test(NAME TransferReliabilityRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_transfer_reliability.py)
+add_test(NAME UsbDriveStorageRegression
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/test_usb_drive_storage.py)
 add_test(NAME ReaderCopyRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_reader_copy_regressions.py)
 add_test(NAME WebDavGetRegression
@@ -159,6 +168,8 @@ add_test(NAME StorageAndBrowsingRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_storage_and_browsing_ports.py)
 add_test(NAME PiccoSleepRenderLockRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/test_picco_sleep_render_lock.py)
+add_test(NAME FirmwareReleaseFixes
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_firmware_release_fixes.py)
 add_test(NAME TxtIndexRecovery
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_txt_index_recovery.py)
 add_test(NAME RecentTxtProgressRegression
@@ -204,6 +215,7 @@ add_subdirectory(plugin_picker_layout)
 add_subdirectory(plugin_details)
 add_subdirectory(reader_session)
 add_subdirectory(reader_plugin_events)
+add_subdirectory(plugin_event_outbox)
 add_subdirectory(ipc_task_stack)
 add_subdirectory(hal_power_manager)
 add_subdirectory(hal_frontlight)
@@ -220,6 +232,8 @@ add_test(NAME BookmarkListMemoryRegression
 add_subdirectory(bookmark_store)
 add_test(NAME UpstreamPortRegressions
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_upstream_ports.py)
+add_test(NAME SharedBuiltinFontTables
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_shared_builtin_font_tables.py)
 add_subdirectory(gif_support)
 add_subdirectory(clipping_sync)
 add_subdirectory(progress_slots)
@@ -236,7 +250,8 @@ if(NODE_EXECUTABLE)
   add_test(NAME TransferWebSocketRegression
     COMMAND ${NODE_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_transfer_websocket.cjs)
   add_test(NAME PrepareUploadedEpubBrowserRegression
-    COMMAND ${NODE_EXECUTABLE} --test ${REPO_ROOT}/test/scripts/test_prepare_upload.cjs)
+    COMMAND ${NODE_EXECUTABLE} --test ${REPO_ROOT}/test/scripts/test_prepare_upload.cjs
+            ${REPO_ROOT}/test/scripts/test_prepare_upload_deadlines.cjs)
 endif()
 add_subdirectory(progress_sync)
 add_test(NAME WebDavCredentialsRegression

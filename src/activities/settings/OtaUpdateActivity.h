@@ -20,12 +20,10 @@ class OtaUpdateActivity : public Activity {
     SHUTTING_DOWN
   };
 
-  // Can't initialize this to 0 or the first render doesn't happen
-  static constexpr unsigned int UNINITIALIZED_PERCENTAGE = 111;
-
   State state = WIFI_SELECTION;
   ScreenTransitionRefresh screenTransitionRefresh;
-  unsigned int lastUpdaterPercentage = UNINITIALIZED_PERCENTAGE;
+  OtaUpdater::Progress progress;
+  int lastProgressStep = -2;
   StrId failureMessage = StrId::STR_UPDATE_FAILED;
   OtaUpdater updater;
 

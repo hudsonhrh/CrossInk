@@ -1217,8 +1217,8 @@ bool ActivityManager::goToSleep(bool fromTimeout) {
 
 void ActivityManager::goToBoot() { replaceActivity(std::make_unique<BootActivity>(renderer, mappedInput)); }
 
-void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::Style style) {
-  replaceActivity(std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, std::move(message), style));
+void ActivityManager::goToFullScreenMessage(StrId title, StrId message) {
+  replaceActivity(std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, title, message));
 }
 
 void ActivityManager::goHome(HomeMenuItem initialMenuItem, HalDisplay::RefreshMode initialRefreshMode) {
@@ -1429,6 +1429,11 @@ Activity* ActivityManager::findEpubReader() const {
   const auto reader = std::find_if(stackActivities.rbegin(), stackActivities.rend(),
                                    [](const auto& activity) { return activity && activity->isEpubReaderActivity(); });
   return reader != stackActivities.rend() ? reader->get() : nullptr;
+}
+
+void ActivityManager::setFadingFix(const bool enabled) {
+  RenderLock lock;
+  renderer.setFadingFix(enabled && CrossPointSettings::fadingFixSupported());
 }
 
 void ActivityManager::persistGlobalSettings() {
