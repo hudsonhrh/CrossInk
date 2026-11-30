@@ -1,4 +1,5 @@
 #include "Epub.h"
+#include "EpubContentProtection.h"
 
 #include <ArduinoJson.h>
 #include <FsHelpers.h>
@@ -724,7 +725,7 @@ bool Epub::parseTocNavFile() const {
 
 void Epub::discoverCssFilesFromZip() {
   const std::string& opfDir = contentBasePath;
-  ZipFile zf(filepath, &zipDirectoryCache);
+  ZipFile zf(filepath, &zipDirectoryCache, cancellation);
 
   if (!zf.enumerateFilePaths([&](std::string_view filePath) {
         if (!opfDir.empty() && filePath.find(opfDir) != 0) {
@@ -760,7 +761,9 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild) const {
   // Cache validation is intentionally disk-only here. Hydrating the rules just
   // to inspect the header duplicates the section builder's peak allocation.
   if (!forceRebuild) {
-    switch (cssParser->inspectCache()) {
+    const auto status = cssParser->inspectCache(cancellation);
+    if (CancellationCheck::requested(cancellation)) return CssParseStatus::Failed;
+    switch (status) {
       case CssParser::CacheStatus::Complete:
         LOG_DBG("EBP", "CSS cache valid, skipping parseCssFiles");
         return CssParseStatus::Complete;
@@ -824,12 +827,13 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild) const {
                 [](const ZipFile::EntryTarget& a, const ZipFile::EntryTarget& b) {
                   return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
                 });
-      ZipFile(filepath, &zipDirectoryCache)
+      ZipFile(filepath, &zipDirectoryCache, cancellation)
           .fillEntryIdentities(cssTargets.get(), cssFiles.size(), cssIdentities.get(), cssFiles.size());
     }
   }
 
   for (size_t cssFileIndex = 0; cssFileIndex < cssFiles.size(); ++cssFileIndex) {
+    if (CancellationCheck::requested(cancellation)) return CssParseStatus::Failed;
     const auto& cssPath = cssFiles[cssFileIndex];
     const auto* identity = cssIdentities ? &cssIdentities[cssFileIndex] : nullptr;
     if (identity && identity->found) {
@@ -898,7 +902,7 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild) const {
     const auto slash = cssPath.find_last_of('/');
     const std::string_view baseDir =
         slash == std::string::npos ? std::string_view{} : std::string_view(cssPath).substr(0, slash + 1);
-    if (!cssParser->loadFromStream(tempCssFile, baseDir)) {
+    if (!cssParser->loadFromStream(tempCssFile, baseDir, cancellation)) {
       failedCssFileIndex = cssFileIndex + 1;
       failedCssPath = cssPath;
       LOG_ERR("EBP", "CSS parsing failed for file %zu/%zu after %zu parsed files: %s", failedCssFileIndex,
@@ -918,6 +922,7 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild) const {
     }
   }
 
+  if (CancellationCheck::requested(cancellation)) return CssParseStatus::Failed;
   if (!parsedAllCss && cssParser->empty()) {
     LOG_ERR("EBP", "CSS parsing failed for %s before any usable rules were loaded; CSS cache will not be written",
             failedCssPath.empty() ? "<unknown>" : failedCssPath.c_str());
@@ -935,7 +940,7 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild) const {
   const bool terminal = !transientFailure && cssParser->ruleLimitReached() && sourceKnown && markerRemoved &&
                         CssCacheSource::read(filepath, CssParser::CSS_CACHE_VERSION, maxCssFileSize, finalIdentity) &&
                         sourceIdentity == finalIdentity;
-  if (!cssParser->saveToCache(parsedAllCss, terminal)) {
+  if (!cssParser->saveToCache(parsedAllCss, terminal, cancellation)) {
     LOG_ERR("EBP", "Failed to save CSS rules to cache");
     cssParser->clear();
     return CssParseStatus::Failed;
@@ -955,7 +960,7 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild) const {
 }
 
 bool Epub::openProtection() const {
-  decryptor = freeink::content::openProtectedBook(filepath, protectionError);
+  decryptor = freeink::content::openProtectedBook(filepath, protectionError, cancellation);
   if (!protectionError.empty()) LOG_ERR("EBP", "Protected book: %s", protectionError.c_str());
   return protectionError.empty();
 }
@@ -965,6 +970,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
                 const bool cacheCumulativeSpineSizes) {
   zipDirectoryCache.clear();
   lastLoadFailure = OpenFailure::InvalidOrUnreadable;
+  if (CancellationCheck::requested(cancellation)) return false;
   // Enforce access before loading any previously rendered cache.
   if (!openProtection()) {
     lastLoadFailure = protectionError == "access expired"         ? OpenFailure::LoanExpired
@@ -994,7 +1000,9 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
       bool rebuildCssCache = false;
       bool forceCssRebuild = false;
       bool retryingPartialCssCache = false;
-      switch (cssParser->inspectCache()) {
+      const auto status = cssParser->inspectCache(cancellation);
+      if (CancellationCheck::requested(cancellation)) return false;
+      switch (status) {
         case CssParser::CacheStatus::Missing:
           LOG_DBG("EBP", "CSS rules cache missing, attempting to parse CSS files");
           rebuildCssCache = true;
@@ -1037,6 +1045,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
         bookMetadataCache.reset();
         const CssParseStatus cssStatus = parseCssFiles(forceCssRebuild);
         releaseCssFileList();
+        if (CancellationCheck::requested(cancellation)) return false;
         bookMetadataCache = makeBookMetadataCacheNoThrow(cachePath, cacheCumulativeSpineSizes);
         if (!bookMetadataCache) {
           lastLoadFailure = OpenFailure::OutOfMemory;
@@ -1082,10 +1091,19 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
   const uint32_t indexingStart = millis();
 
   // Begin building cache - stream entries to disk immediately
-  if (!bookMetadataCache->beginWrite()) {
+  if (CancellationCheck::requested(cancellation)) return false;
+  if (!bookMetadataCache->beginWrite(cancellation)) {
     LOG_ERR("EBP", "Could not begin writing cache");
     return false;
   }
+
+  struct BuildScratch {
+    BookMetadataCache& cache;
+    bool discardOnExit;
+    ~BuildScratch() {
+      if (discardOnExit) cache.discardBuild();
+    }
+  } scratch{*bookMetadataCache, cancellation != nullptr};
 
   // OPF Pass
   BookMetadataCache::BookMetadata bookMetadata;
@@ -1105,6 +1123,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
     return false;
   }
 
+  if (CancellationCheck::requested(cancellation)) return false;
   // TOC Pass - try EPUB 3 nav first, fall back to NCX
   if (!bookMetadataCache->beginTocPass()) {
     LOG_ERR("EBP", "Could not begin writing toc pass");
@@ -1122,7 +1141,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
   }
 
   // Fall back to NCX if nav parsing failed or wasn't available
-  if (!tocParsed && !tocNcxItem.empty()) {
+  if (!tocParsed && !tocNcxItem.empty() && !CancellationCheck::requested(cancellation)) {
     tocParsed = parseTocNcxFile();
   }
 
@@ -1136,6 +1155,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
     return false;
   }
 
+  if (CancellationCheck::requested(cancellation)) return false;
   // Close the cache files
   if (!bookMetadataCache->endWrite()) {
     LOG_ERR("EBP", "Could not end writing cache");
@@ -1156,10 +1176,14 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
     LOG_DBG("EBP", "Could not cleanup tmp files - ignoring");
   }
 
+  scratch.discardOnExit = false;
+  if (CancellationCheck::requested(cancellation)) return false;
   if (!skipLoadingCss) {
     // Parse CSS before reloading book.bin to keep heap as open as possible for rule-table growth.
     bookMetadataCache.reset();
-    if (parseCssFiles() != CssParseStatus::Failed) {
+    const auto cssStatus = parseCssFiles();
+    if (CancellationCheck::requested(cancellation)) return false;
+    if (cssStatus != CssParseStatus::Failed) {
       Storage.removeDir((cachePath + "/layout").c_str());
     } else {
       LOG_ERR("EBP", "CSS cache build failed; leaving any existing section caches in place");
@@ -1766,7 +1790,7 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
     };
     return decryptor->decryptToSink(path, append, &sink) && (!sink.stopped || allowEarlyStop);
   }
-  return ZipFile(filepath, &zipDirectoryCache).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop);
+  return ZipFile(filepath, &zipDirectoryCache, cancellation).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop);
 }
 
 bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath, const size_t chunkSize) const {
@@ -1854,7 +1878,7 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
     if (size) *size = count;
     return true;
   }
-  return ZipFile(filepath, &zipDirectoryCache).getInflatedFileSize(path.c_str(), size);
+  return ZipFile(filepath, &zipDirectoryCache, cancellation).getInflatedFileSize(path.c_str(), size);
 }
 
 namespace {

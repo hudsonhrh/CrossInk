@@ -196,7 +196,9 @@ void removeAll(const char* path) {
   const std::string base(path);
   for (const char* suffix : {"", ".bak", ".tmp"}) {
     const std::string candidate = base + suffix;
-    if (Storage.exists(candidate.c_str())) Storage.remove(candidate.c_str());
+    if (Storage.exists(candidate.c_str()) && !Storage.remove(candidate.c_str())) {
+      LOG_ERR("SYNC", "Failed to delete sync file: %s", candidate.c_str());
+    }
   }
 }
 }  // namespace SyncFiles

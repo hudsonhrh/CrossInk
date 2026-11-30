@@ -118,6 +118,15 @@ void OtaUpdateActivity::onExit() {
 }
 
 void OtaUpdateActivity::render(RenderLock&&) {
+  const auto frameProgress = progress;
+  const int percentage = frameProgress.percentage();
+  if (state == UPDATE_IN_PROGRESS) {
+    // Redraw at 2% intervals and when the total first becomes known.
+    const int step = percentage < 0 ? -1 : percentage / 2;
+    if (step == lastProgressStep) return;
+    lastProgressStep = step;
+  }
+
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int pageWidth = safe.width;
@@ -138,16 +147,6 @@ void OtaUpdateActivity::render(RenderLock&&) {
   }
   const auto height = renderer.getLineHeight(UI_10_FONT_ID);
   const auto top = safe.y + (pageHeight - height) / 2;
-
-  float updaterProgress = 0;
-  if (state == UPDATE_IN_PROGRESS) {
-    updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(updater.getTotalSize());
-    // Only update every 2% at the most
-    if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2) {
-      return;
-    }
-    lastUpdaterPercentage = static_cast<int>(updaterProgress * 100);
-  }
 
   if (state == CHECKING_FOR_UPDATE) {
     UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, top, tr(STR_CHECKING_UPDATE));
@@ -170,19 +169,17 @@ void OtaUpdateActivity::render(RenderLock&&) {
   } else if (state == UPDATE_IN_PROGRESS) {
     UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, top, tr(STR_UPDATING));
 
-    int y = top + height + metrics.verticalSpacing;
-    GUI.drawProgressBar(renderer,
-                        Rect{safe.x + metrics.contentSidePadding, y, pageWidth - metrics.contentSidePadding * 2,
-                             metrics.progressBarHeight},
-                        static_cast<int>(updaterProgress * 100), 100);
+    if (percentage >= 0) {
+      const int y = top + height + metrics.verticalSpacing;
+      GUI.drawProgressBar(renderer,
+                          Rect{safe.x + metrics.contentSidePadding, y, pageWidth - metrics.contentSidePadding * 2,
+                               metrics.progressBarHeight},
+                          percentage, 100);
 
-    y += metrics.progressBarHeight + metrics.verticalSpacing;
-    // BaseTheme::drawProgressBar draws the percentage. This line shows the
-    // monotonic combined staging-and-flashing work instead.
-    y += height + metrics.verticalSpacing;
-    UITheme::drawCenteredText(
-        renderer, safe, UI_10_FONT_ID, y,
-        (std::to_string(updater.getProcessedSize()) + " / " + std::to_string(updater.getTotalSize())).c_str());
+      UITheme::drawCenteredText(
+          renderer, safe, UI_10_FONT_ID, y + metrics.progressBarHeight + height + 2 * metrics.verticalSpacing,
+          (std::to_string(frameProgress.processed) + " / " + std::to_string(frameProgress.total)).c_str());
+    }
   } else if (state == NO_UPDATE) {
     UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, top, tr(STR_NO_UPDATE), true, EpdFontFamily::BOLD);
     const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), "", "", "");
@@ -207,6 +204,9 @@ void OtaUpdateActivity::runUpdateInstall() {
   {
     RenderLock lock(*this);
     failureMessage = StrId::STR_UPDATE_FAILED;
+    const size_t assetSize = updater.getOtaSize();
+    progress = {0, assetSize <= SIZE_MAX / 2 ? assetSize * 2 : 0};
+    lastProgressStep = -2;
     state = UPDATE_IN_PROGRESS;
   }
   if (requestUpdateAndWait() != RequestUpdateResult::Rendered) {
@@ -220,10 +220,13 @@ void OtaUpdateActivity::runUpdateInstall() {
   }
   const auto res = updater.installUpdate(
       [](void* ctx) {
-        // immediate=true notifies the render task directly. The default deferred path only
-        // sets a flag consumed at the end of ActivityManager::loop(), which never runs while
-        // installUpdate() blocks this task.
-        static_cast<OtaUpdateActivity*>(ctx)->requestUpdate(true);
+        auto& activity = *static_cast<OtaUpdateActivity*>(ctx);
+        {
+          RenderLock lock(activity);
+          activity.progress = activity.updater.currentProgress();
+        }
+        // The main loop cannot dispatch deferred updates during installation.
+        activity.requestUpdate(true);
       },
       this);
 

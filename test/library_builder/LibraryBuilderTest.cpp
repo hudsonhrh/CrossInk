@@ -236,6 +236,42 @@ TEST_F(LibraryBuilderTest, UnchangedRebuildReusesMetadataAndDoesNotReplaceIndex)
   EXPECT_TRUE(fake::writeOpensByPath.empty());
 }
 
+TEST_F(LibraryBuilderTest, SkippedEntriesKeepUnchangedInventoryReadOnly) {
+  fake::add("/empty/bad.epub", "");
+  std::string longName;
+  for (int i = 0; i < 100; ++i) longName += "読";
+  fake::add("/long/" + longName + ".epub");
+  fake::add("/long/" + longName + longName + ".epub");
+  initial();
+  const auto live = fake::files[INDEX];
+
+  fake::resetIoCounters();
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(stats.books, 2);
+  EXPECT_EQ(stats.unreadableSkipped, 2);
+  EXPECT_EQ(fake::files[INDEX], live);
+  EXPECT_FALSE(stats.indexReplaced);
+  EXPECT_TRUE(fake::writeOpensByPath.empty());
+  EXPECT_TRUE(fake::writesByPath.empty());
+
+  fake::files["/a.epub"]->bytes.clear();
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_TRUE(stats.indexReplaced);
+  EXPECT_EQ(stats.removed, 1);
+  EXPECT_EQ(stats.books, 1);
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  EXPECT_EQ(pathAt(index, SortOrder::TitleAsc, 0), "/b.epub");
+  index.close();
+
+  fake::add("/empty/bad.epub", "now eligible");
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_TRUE(stats.indexReplaced);
+  ASSERT_TRUE(index.open(INDEX));
+  ClixRecord record{};
+  EXPECT_TRUE(recordAtPath(index, "/empty/bad.epub", record));
+}
+
 TEST_F(LibraryBuilderTest, FilenameOnlyInventorySkipsAllScratchWrites) {
   fake::add("/nested/c.txt");
   ASSERT_TRUE(buildLibraryIndex("/", stats, false));

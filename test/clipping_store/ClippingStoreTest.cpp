@@ -98,6 +98,22 @@ void assertPreviewIo(unsigned opens, unsigned seeks, unsigned reads, unsigned cl
   assert(fake::readOpens == opens && fake::seeks == seeks && fake::reads == reads && fake::closes == closes);
 }
 
+void testDetailReadRetriesAfterSuccessfulPreview() {
+  reset();
+  assert(load());
+  const std::string excerpt = "First paragraph.\n\nSecond paragraph.";
+  assert(store.addClipping(0, 0, 0, 1, 0, 2, 3, "Chapter", 0, excerpt, UINT16_MAX, 123) ==
+         ClippingStore::AddResult::Added);
+  std::string text;
+  assert(store.readClippingPreview(0, text) && !text.empty());
+  fake::resetIoCounters();
+  fake::failRead = 0;
+  assert(!store.readClippingText(0, text) && text.empty());
+  assertPreviewIo(1, 1, 1, 1);
+  assert(store.clippingAt(0) && store.clippingAt(0)->textLength == excerpt.size());
+  assert(store.readClippingText(0, text) && text == excerpt);
+}
+
 void testPreviewWindow() {
   constexpr size_t visibleRows = 4;
   reset();
@@ -307,5 +323,6 @@ int main() {
   assert(store.clippingCount() == 2 && bytes(path()) == good);
   assert(store.saveToFile());
   testPreviewWindow();
+  testDetailReadRetriesAfterSuccessfulPreview();
   reset();
 }

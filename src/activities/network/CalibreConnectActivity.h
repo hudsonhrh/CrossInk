@@ -29,6 +29,11 @@ class CalibreConnectActivity final : public Activity {
   unsigned long lastProcessedCompleteAt = 0;  // Track which server value we've already processed
   bool exitRequested = false;
   bool returnToReader = false;
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  bool preparing = false;
+  bool cancellingPreparation = false;
+  void updatePreparationDisplay();
+#endif
 
   void renderServerRunning() const;
 
@@ -43,6 +48,9 @@ class CalibreConnectActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+#if CROSSINK_APP_PREPARE_UPLOADED_EPUB
+  bool requiresExclusiveStorageLoop() const override { return webServer && webServer->isPreparing(); }
+#endif
   bool skipLoopDelay() override { return webServer && webServer->isRunning(); }
   bool preventAutoSleep() override { return webServer && webServer->isRunning(); }
 };

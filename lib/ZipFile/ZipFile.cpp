@@ -14,6 +14,7 @@ struct ZipInflateCtx {
   size_t fileRemaining = 0;
   uint8_t* readBuf = nullptr;
   size_t readBufSize = 0;
+  const CancellationCheck* cancellation = nullptr;
 };
 
 namespace {
@@ -67,8 +68,8 @@ struct CentralDirEntry {
 // one header read, one name read and one seek per entry.
 class CentralDirCursor final {
  public:
-  CentralDirCursor(HalFile& file, const uint32_t offset)
-      : file(file), buf(makeUniqueNoThrow<uint8_t[]>(ZIP_CENTRAL_DIR_CHUNK_SIZE)) {
+  CentralDirCursor(HalFile& file, const uint32_t offset, const CancellationCheck* cancellation)
+      : file(file), buf(makeUniqueNoThrow<uint8_t[]>(ZIP_CENTRAL_DIR_CHUNK_SIZE)), cancellation(cancellation) {
     if (!buf) LOG_ERR("ZIP", "Central directory buffer alloc failed; using unbuffered scan");
     restart(offset);
   }
@@ -88,7 +89,7 @@ class CentralDirCursor final {
   // Reads the next entry. `name` must hold ZIP_MAX_STORED_NAME_LEN + 1 bytes.
   // Returns false at the end of the directory or on a read/seek failure.
   bool next(CentralDirEntry& entry, char* name) {
-    if (!ok) return false;
+    if (!ok || CancellationCheck::requested(cancellation)) return false;
     entry.entryStart = position();
     uint8_t direct[ZIP_CENTRAL_DIR_HEADER_SIZE];
     const uint8_t* header = direct;
@@ -176,6 +177,7 @@ class CentralDirCursor final {
 
   HalFile& file;
   std::unique_ptr<uint8_t[]> buf;
+  const CancellationCheck* cancellation;
   uint32_t filePos = 0;  // file offset just past the bytes read so far
   size_t fill = 0;
   size_t off = 0;
@@ -184,7 +186,7 @@ class CentralDirCursor final {
 
 size_t zipFillCallback(void* vctx, const uint8_t** data) {
   auto* ctx = static_cast<ZipInflateCtx*>(vctx);
-  if (ctx->fileRemaining == 0) return 0;
+  if (ctx->fileRemaining == 0 || CancellationCheck::requested(ctx->cancellation)) return 0;
 
   const size_t toRead = ctx->fileRemaining < ctx->readBufSize ? ctx->fileRemaining : ctx->readBufSize;
   const int result = ctx->file->read(ctx->readBuf, toRead);
@@ -419,12 +421,15 @@ void ZipFileStreamReader::abort() {
 
 bool ZipFile::enumerateFilePathsImpl(void* context, void (*callback)(void*, std::string_view)) {
   if (!fileStatSlimCache.empty()) {
-    for (const auto& entry : fileStatSlimCache) callback(context, entry.first);
+    for (const auto& entry : fileStatSlimCache) {
+      if (CancellationCheck::requested(cancellation)) return false;
+      callback(context, entry.first);
+    }
     return true;
   }
   ScopedOpenClose guard(*this);
   if (!guard || !loadZipDetails()) return false;
-  CentralDirCursor cursor(file, zipDetails.centralDirOffset);
+  CentralDirCursor cursor(file, zipDetails.centralDirOffset, cancellation);
   CentralDirEntry entry;
   char name[ZIP_MAX_STORED_NAME_LEN + 1];
   for (uint16_t i = 0; i < zipDetails.totalEntries; ++i) {
@@ -444,7 +449,7 @@ bool ZipFile::loadAllFileStatSlims() {
   fileStatSlimCache.clear();
   fileStatSlimCache.reserve(zipDetails.totalEntries);
 
-  CentralDirCursor cursor(file, zipDetails.centralDirOffset);
+  CentralDirCursor cursor(file, zipDetails.centralDirOffset, cancellation);
   CentralDirEntry entry;
   while (cursor.next(entry, itemName)) {
     if (!entry.nameStored) continue;  // oversized names cannot be looked up
@@ -502,12 +507,20 @@ bool ZipFile::prepareDirectoryCache() {
     LOG_ERR("ZIP", "Directory cache allocation failed; using SD scan");
     return false;
   }
-  if (!file.seek(cache.offset) || file.read(bytes.get(), cache.length) != static_cast<int>(cache.length)) {
-    LOG_ERR("ZIP", "Directory cache read failed; using SD scan");
-    return false;
+  if (!file.seek(cache.offset)) return false;
+  // A cancellable build must return to a checkpoint between SD reads.
+  const size_t chunkSize = cancellation ? 4096 : cache.length;
+  for (size_t offset = 0; offset < cache.length; offset += chunkSize) {
+    if (CancellationCheck::requested(cancellation)) return false;
+    const size_t count = std::min<size_t>(chunkSize, cache.length - offset);
+    if (file.read(bytes.get() + offset, count) != static_cast<int>(count)) {
+      LOG_ERR("ZIP", "Directory cache read failed; using SD scan");
+      return false;
+    }
   }
   size_t offset = 0;
   for (uint32_t i = 0; i < cache.count; ++i) {
+    if ((i & 31) == 0 && CancellationCheck::requested(cancellation)) return false;
     if (offset > cache.length || cache.length - offset < 46 || directoryU32(bytes.get() + offset) != 0x02014b50) {
       LOG_ERR("ZIP", "Invalid directory cache entry; using SD scan");
       return false;
@@ -544,6 +557,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
     const std::string_view wanted(filename);
     size_t offset = 0;
     for (uint32_t i = 0; i < cache.count; ++i) {
+      if ((i & 31) == 0 && CancellationCheck::requested(cancellation)) return false;
       const uint8_t* entry = cache.bytes.get() + offset;
       const uint16_t nameLength = directoryU16(entry + 28);
       if (wanted == std::string_view(reinterpret_cast<const char*>(entry + 46), nameLength)) {
@@ -555,7 +569,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
     }
     return false;
   }
-  if (!loadZipDetails()) return false;
+  if (CancellationCheck::requested(cancellation) || !loadZipDetails()) return false;
 
   // Phase 1: Try scanning from cursor position first
   const uint32_t startPos = lastCentralDirPosValid ? lastCentralDirPos : zipDetails.centralDirOffset;
@@ -563,7 +577,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
   bool found = false;
 
   char itemName[ZIP_MAX_STORED_NAME_LEN + 1];
-  CentralDirCursor cursor(file, startPos);
+  CentralDirCursor cursor(file, startPos, cancellation);
   CentralDirEntry entry;
 
   while (true) {
@@ -729,7 +743,7 @@ int ZipFile::fillUncompressedSizes(const SizeTarget* targets, const size_t targe
   const auto expectedMatches = static_cast<int>(targetCount);
   const SizeTarget* const targetEnd = targets + targetCount;
   char itemName[ZIP_MAX_STORED_NAME_LEN + 1];
-  CentralDirCursor cursor(file, zipDetails.centralDirOffset);
+  CentralDirCursor cursor(file, zipDetails.centralDirOffset, cancellation);
   CentralDirEntry entry;
 
   while (cursor.next(entry, itemName)) {
@@ -774,7 +788,7 @@ int ZipFile::fillEntryIdentities(const EntryTarget* targets, const size_t target
   const auto expectedMatches = static_cast<int>(targetCount);
   const EntryTarget* const targetEnd = targets + targetCount;
   char itemName[ZIP_MAX_STORED_NAME_LEN + 1];
-  CentralDirCursor cursor(file, zipDetails.centralDirOffset);
+  CentralDirCursor cursor(file, zipDetails.centralDirOffset, cancellation);
   CentralDirEntry entry;
   if (!cursor.valid()) {
     LOG_ERR("ZIP", "Failed to seek ZIP central directory");
@@ -897,6 +911,7 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
       ZipInflateCtx ctx;
       ctx.file = &file;
       ctx.fileRemaining = deflatedDataSize;
+    ctx.cancellation = cancellation;
       ctx.readBuf = fileReadBuffer;
       ctx.readBufSize = 1024;
 
@@ -984,6 +999,10 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
 
     size_t remaining = inflatedDataSize;
     while (remaining > 0) {
+      if (CancellationCheck::requested(cancellation)) {
+        free(buffer);
+        return false;
+      }
       const uint32_t readStarted = micros();
       const int readResult = file.read(buffer, remaining < chunkSize ? remaining : chunkSize);
       readInflateUs += micros() - readStarted;
@@ -1017,6 +1036,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
     ZipInflateCtx ctx;
     ctx.file = &file;
     ctx.fileRemaining = deflatedDataSize;
+    ctx.cancellation = cancellation;
 
     auto* fileReadBuffer = static_cast<uint8_t*>(malloc(chunkSize));
     if (!fileReadBuffer) {
@@ -1049,7 +1069,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
     bool success = false;
     size_t totalProduced = 0;
 
-    while (true) {
+    while (!CancellationCheck::requested(cancellation)) {
       size_t produced;
       const uint32_t inflateStarted = micros();
       const InflateStream::Status status = inflate.readAtMost(outputBuffer, chunkSize, &produced);

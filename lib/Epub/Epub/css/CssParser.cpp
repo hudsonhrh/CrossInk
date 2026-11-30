@@ -1106,7 +1106,8 @@ bool CssParser::processRuleBlockWithStyle(std::string_view selectorGroup, const 
 
 // Main parsing entry point
 
-bool CssParser::loadFromStream(FsFile& source, const std::string_view baseDir) {
+bool CssParser::loadFromStream(FsFile& source, const std::string_view baseDir,
+                               const CancellationCheck* cancellation) {
   clearDiskRuleMemo();
   ruleLimitReached_ = false;
   if (!source) {
@@ -1228,6 +1229,7 @@ bool CssParser::loadFromStream(FsFile& source, const std::string_view baseDir) {
 
   char buffer[READ_BUFFER_SIZE];
   while (!stopParsing && source.available()) {
+    if (CancellationCheck::requested(cancellation)) return false;
     int bytesRead = source.read(buffer, sizeof(buffer));
     if (bytesRead <= 0) {
       LOG_ERR("CSS", "CSS source read failed before EOF");
@@ -1671,7 +1673,7 @@ bool CssParser::lookupRule(std::string_view selector, CssStyle& outStyle) const 
 
 bool CssParser::hasCache() const { return Storage.exists((cachePath + rulesCache).c_str()); }
 
-CssParser::CacheStatus CssParser::inspectCache() const {
+CssParser::CacheStatus CssParser::inspectCache(const CancellationCheck* cancellation) const {
   if (cachePath.empty() || !hasCache()) {
     return CacheStatus::Missing;
   }
@@ -1712,6 +1714,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     return CacheStatus::Invalid;
   }
   for (uint16_t i = 0; i < ruleCount; ++i) {
+    if (CancellationCheck::requested(cancellation)) return CacheStatus::Invalid;
     uint16_t selectorLen = 0;
     if (!readExact(&selectorLen, sizeof(selectorLen)) || selectorLen == 0 || selectorLen > MAX_SELECTOR_LENGTH ||
         !skipBytes(static_cast<size_t>(selectorLen) + CSS_FIXED_STYLE_BYTES)) {
@@ -1724,6 +1727,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     return CacheStatus::Invalid;
   }
   for (uint16_t i = 0; i < descendantCount; ++i) {
+    if (CancellationCheck::requested(cancellation)) return CacheStatus::Invalid;
     for (uint8_t selectorIndex = 0; selectorIndex < 2; ++selectorIndex) {
       uint16_t selectorLen = 0;
       if (!readExact(&selectorLen, sizeof(selectorLen)) || selectorLen == 0 || selectorLen > MAX_SELECTOR_LENGTH ||
@@ -1850,7 +1854,7 @@ void CssParser::deleteCache() const {
   Storage.remove((cachePath + rulesCacheBackup).c_str());
 }
 
-bool CssParser::saveToCache(const bool complete, const bool terminal) const {
+bool CssParser::saveToCache(const bool complete, const bool terminal, const CancellationCheck* cancellation) const {
   clearDiskRuleMemo();
   if (cachePath.empty()) {
     return false;
@@ -1868,7 +1872,8 @@ bool CssParser::saveToCache(const bool complete, const bool terminal) const {
   }
 
   bool writeOk = true;
-  auto writeBytes = [&file, &writeOk](const void* data, const size_t len) -> bool {
+  auto writeBytes = [&](const void* data, const size_t len) -> bool {
+    if (CancellationCheck::requested(cancellation)) writeOk = false;
     if (!writeOk) return false;
     if (len == 0) return true;
     if (file.write(reinterpret_cast<const uint8_t*>(data), len) != len) {
@@ -1905,7 +1910,7 @@ bool CssParser::saveToCache(const bool complete, const bool terminal) const {
   }
   const SelectorEntry zeroEntry{0, 0};
   for (uint16_t i = 0; i < ruleCount; ++i) {
-    writeBytes(&zeroEntry, sizeof(zeroEntry));
+    if (!writeBytes(&zeroEntry, sizeof(zeroEntry))) break;
   }
 
   // Write each simple rule: selector string + CssStyle fields
@@ -1974,7 +1979,8 @@ bool CssParser::saveToCache(const bool complete, const bool terminal) const {
     return false;
   }
 
-  if (!file.close()) {
+  const bool closed = file.close();
+  if (!closed || CancellationCheck::requested(cancellation)) {
     Storage.remove(tmpPath.c_str());
     return false;
   }

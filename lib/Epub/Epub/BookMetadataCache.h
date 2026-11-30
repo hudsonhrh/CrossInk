@@ -3,6 +3,7 @@
 #include <Arena.h>
 #include <ArenaVector.h>
 #include <BufferedFile.h>
+#include <CancellationCheck.h>
 #include <HalStorage.h>
 
 #include <algorithm>
@@ -56,6 +57,7 @@ class BookMetadataCache {
   bool loaded;
   bool buildMode;
   bool cacheCumulativeSizes;
+  const CancellationCheck* cancellation = nullptr;
 
   // Optional reader-session cache. Lightweight metadata-only callers leave this
   // disabled so Recent Books does not pay steady-state RAM for a few lookups.
@@ -127,7 +129,8 @@ class BookMetadataCache {
   ~BookMetadataCache() = default;
 
   // Building phase (stream to disk immediately)
-  bool beginWrite();
+  bool beginWrite(const CancellationCheck* check = nullptr);
+  void discardBuild();
   bool beginContentOpfPass();
   void createSpineEntry(const std::string& href);
   bool endContentOpfPass();

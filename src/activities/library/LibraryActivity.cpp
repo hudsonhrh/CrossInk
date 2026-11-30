@@ -895,8 +895,8 @@ void LibraryActivity::loop() {
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
   inputOverflow = false;
-  if (pendingCacheDeletedFeedback && millis() - cacheDeletedFeedbackShowTime >= ACTION_FEEDBACK_MS) {
-    pendingCacheDeletedFeedback = false;
+  if (actionFeedback && millis() - actionFeedbackShowTime >= ACTION_FEEDBACK_MS) {
+    actionFeedback.reset();
     requestUpdate();
   }
   LibraryInputBuffer::Event input;
@@ -905,7 +905,7 @@ void LibraryActivity::loop() {
     return;
   }
   // Prepare at most one cover between input checks, then repaint the completed page.
-  if (!pendingCacheDeletedFeedback && gridEnabled()) loadGridPageCovers();
+  if (!actionFeedback && gridEnabled()) loadGridPageCovers();
 }
 
 void LibraryActivity::handleInput(const LibraryInputBuffer::Event& input) {
@@ -1561,8 +1561,8 @@ void LibraryActivity::render(RenderLock&&) {
                                 (FOOTER_HEIGHT + renderer.getLineHeight(SMALL_FONT_ID)) / 2,
                             footer);
   // drawPopup() refreshes the panel itself; avoid repeating the same frame.
-  if (pendingCacheDeletedFeedback) {
-    GUI.drawPopup(renderer, tr(STR_BOOK_CACHE_DELETED));
+  if (actionFeedback) {
+    GUI.drawPopup(renderer, I18N.get(*actionFeedback));
   } else {
     renderer.displayBuffer();
   }
@@ -1575,9 +1575,9 @@ void LibraryActivity::promptDeleteBook(const RecentBook& book) {
       return;
     }
 
-    BookActions::clearFileMetadata(path);
-    if (!Storage.remove(path.c_str())) {
-      LOG_ERR("LIB", "Failed to delete file: %s", path.c_str());
+    if (!BookActions::deleteFile(path)) {
+      actionFeedback = StrId::STR_DELETE_FILE_FAILED;
+      actionFeedbackShowTime = millis();
       return;
     }
     // A deleted book has nothing left to upload or pull.
@@ -1690,8 +1690,8 @@ void LibraryActivity::showBookActionMenu(const size_t bookIndex, const bool igno
                                   if (!BookActions::clearBookCache(book.path)) {
                                     LOG_ERR("LIB", "Failed to clear book cache for: %s", book.path.c_str());
                                   } else {
-                                    pendingCacheDeletedFeedback = true;
-                                    cacheDeletedFeedbackShowTime = millis();
+                                    actionFeedback = StrId::STR_BOOK_CACHE_DELETED;
+                                    actionFeedbackShowTime = millis();
                                   }
                                 }
                                 reloadAfterBookAction();

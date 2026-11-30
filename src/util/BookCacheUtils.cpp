@@ -34,8 +34,11 @@ constexpr PreservedCacheFile EPUB_USER_STATE_FILES[] = {
 };
 
 constexpr PreservedCacheFile PAGE_PROGRESS_FILES[] = {
-    {"progress.bin", "upload_preserve_progress.bin"}, {"reading_stats_off", "upload_preserve_reading_stats_off"},
-    {"sync.bin", "upload_preserve_sync.bin"},         {"sync.bin.bak", "upload_preserve_sync.bin.bak"},
+    {"progress.bin", "upload_preserve_progress.bin"},
+    {"progress.bin.bak", "upload_preserve_progress.bin.bak"},
+    {"reading_stats_off", "upload_preserve_reading_stats_off"},
+    {"sync.bin", "upload_preserve_sync.bin"},
+    {"sync.bin.bak", "upload_preserve_sync.bin.bak"},
     {"sync.bin.tmp", "upload_preserve_sync.bin.tmp"},
 };
 

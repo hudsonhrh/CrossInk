@@ -33,29 +33,24 @@ def packed_string(value: str) -> bytes:
     return struct.pack("<I", len(encoded)) + encoded
 
 
-def store_fixture(path: str, clipping: bool = False) -> bytes:
-    header = struct.pack("<BH", 4 if clipping else 5, 1)
+def store_fixture(path: str, clipping: bool = False, *, migrated: bool = False) -> bytes:
+    version = (7 if migrated else 4) if clipping else 5
+    header = struct.pack("<BH", version, 1)
     header += packed_string(TITLE) + packed_string(AUTHOR) + packed_string(path)
     chapter = b"Chapter 2".ljust(48, b"\0")
     if clipping:
         text = "A saved excerpt with café.".encode("utf-8")
         record = struct.pack("<8HIIH", 1, 2, 2, 10, 3, 8, 100, 4, 123456, 789, 65535)
+        if migrated:
+            # Rewriting v4 as v7 adds an empty deletion list, missing source
+            # range, empty sync key, and the uploaded flag for legacy records.
+            header += struct.pack("<H", 0)
+            record += struct.pack("<IIIB", 0xFFFFFFFF, 0xFFFFFFFF, 0, 1)
         record += chapter + struct.pack("<H", len(text)) + text
     else:
         record = struct.pack("<HfI", 1, 0.375, 123456)
         record += chapter + struct.pack("<H", 4) + b"Saved paragraph".ljust(64, b"\0")
     return header + record
-
-
-def store_contents(data: bytes) -> tuple[list[str], bytes]:
-    offset = 3  # version, uint16 count
-    fields = []
-    for _ in range(3):
-        length = struct.unpack_from("<I", data, offset)[0]
-        offset += 4
-        fields.append(data[offset : offset + length].decode("utf-8"))
-        offset += length
-    return fields, data[offset:]
 
 
 def tree_contents(root: Path) -> dict[str, bytes]:
@@ -251,12 +246,13 @@ def run(program: Path) -> None:
                     assert tree_contents(new_cache) == cache_before
                     for clipping in (False, True) if kind == "epub" else (False,):
                         assert not (sd / store_path(old, kind, clipping)).exists()
-                        fields, records = store_contents((sd / store_path(new, kind, clipping)).read_bytes())
-                        assert fields == [TITLE, AUTHOR, new]
-                        assert records == store_contents(store_fixture(old, clipping))[1]
+                        saved = (sd / store_path(new, kind, clipping)).read_bytes()
+                        assert saved == store_fixture(new, clipping, migrated=True)
                     entry = next(book for book in json.loads(recent_path.read_text())["books"]
                                  if book["path"] == new)
-                    assert entry["coverBmpPath"] == "/" + str(new_cache.relative_to(sd) / "thumb.bmp")
+                    # EPUB recents normalize legacy cover references when they load.
+                    thumb = "thumb_[WIDTH]x[HEIGHT]_v2.bmp" if kind == "epub" else "thumb.bmp"
+                    assert entry["coverBmpPath"] == "/" + str(new_cache.relative_to(sd) / thumb)
                     assert entry["title"] == TITLE and entry["author"] == AUTHOR
                     assert global_stats.read_bytes() == b"Global reading history stays intact."
                     assert json.loads(state_path.read_text())["openEpubPath"] == cases[0][1]
@@ -302,9 +298,8 @@ def run(program: Path) -> None:
                 assert tree_contents(sd / cache_path(new, "epub", hashes)) == cache_before
                 for clipping in (False, True):
                     assert not (sd / store_path(old, "epub", clipping)).exists()
-                    fields, records = store_contents((sd / store_path(new, "epub", clipping)).read_bytes())
-                    assert fields == [TITLE, AUTHOR, new]
-                    assert records == store_contents(store_fixture(old, clipping))[1]
+                    saved = (sd / store_path(new, "epub", clipping)).read_bytes()
+                    assert saved == store_fixture(new, clipping, migrated=True)
                 assert any(book["path"] == new for book in json.loads(recent_path.read_text())["books"])
                 checks += 1
                 print("PASS: incomplete reference recovery reports the actual filename and preserves book data")

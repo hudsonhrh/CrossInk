@@ -1,5 +1,6 @@
 #pragma once
 
+#include <CancellationCheck.h>
 #include <ContentProtection.h>
 #include <Memory.h>
 #include <Print.h>
@@ -39,6 +40,7 @@ class Epub {
   std::string tocGuideItem;
   // where is the EPUBfile?
   std::string filepath;
+  const CancellationCheck* cancellation = nullptr;
   // the base path for items in the EPUB file
   std::string contentBasePath;
   // Stable cache path based on filepath
@@ -133,6 +135,8 @@ class Epub {
   };
 
   explicit Epub(std::string filepath, const std::string& cacheDir);
+  // The caller keeps this checkpoint alive through the load.
+  void setLoadCancellation(const CancellationCheck* check) { cancellation = check; }
   ~Epub() = default;
   static std::string cachePathForFilePath(const std::string& filepath, const std::string& cacheDir);
   // Resolve the stable cache path and migrate an older hash-named directory if

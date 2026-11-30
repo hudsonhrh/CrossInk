@@ -1,5 +1,7 @@
 #pragma once
 
+#include <CancellationCheck.h>
+
 #include <Arena.h>
 #include <HalStorage.h>
 
@@ -89,7 +91,8 @@ class CssParser {
    * @param source Open file handle to read from
    * @return true if parsing completed (even if no rules found)
    */
-  bool loadFromStream(HalFile& source, std::string_view baseDir = {});
+  bool loadFromStream(HalFile& source, std::string_view baseDir = {},
+                      const CancellationCheck* cancellation = nullptr);
   static uint32_t hashFontFamily(std::string_view name);
   static bool loadFontFaces(const std::string& cachePath, std::vector<CssFontFace>& out);
 
@@ -158,7 +161,7 @@ class CssParser {
   /**
    * Validate the cache structure without hydrating any rule containers.
    */
-  CacheStatus inspectCache() const;
+  CacheStatus inspectCache(const CancellationCheck* cancellation = nullptr) const;
 
   /**
    * Delete CSS rules cache file exists
@@ -170,7 +173,8 @@ class CssParser {
    * @param complete false when the cache contains only rules parsed before a safe low-memory stop
    * @return true if cache was written successfully
    */
-  bool saveToCache(bool complete = true, bool terminal = false) const;
+  bool saveToCache(bool complete = true, bool terminal = false,
+                   const CancellationCheck* cancellation = nullptr) const;
   bool ruleLimitReached() const { return ruleLimitReached_; }
 
   /**

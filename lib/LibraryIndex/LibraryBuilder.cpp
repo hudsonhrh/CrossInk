@@ -906,14 +906,9 @@ void walk(WalkState& st, const std::string& path, const int depth) {
       st.failed = true;
       break;
     }
-    if (st.probe && (nameLength == 0 || st.nameBuf[0] == '\0')) {
-      // SdFat also reports zero for names that exceed the UTF-8 buffer.
-      // Let the staged walk keep its existing skip behavior.
-      st.probe->mismatch = true;
-      break;
-    }
-
-    if (st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf) || (isDir && isSystemDirectory(st.nameBuf))) continue;
+    // SdFat returns zero for names that do not fit its UTF-8 buffer.
+    if (nameLength == 0 || st.nameBuf[0] == '\0' || isHiddenOrSidecar(st.nameBuf) ||
+        (isDir && isSystemDirectory(st.nameBuf))) continue;
     const std::string name(st.nameBuf);
 
     if (isDir) {
@@ -947,10 +942,6 @@ void walk(WalkState& st, const std::string& path, const int depth) {
     // FAT allows 255 UTF-16 units, so a long Cyrillic or CJK filename can run
     // to ~765 UTF-8 bytes.
     if (size == 0 || name.size() > STAGE_NAME_BYTES || path.size() > FOLDER_PATH_BYTES) {
-      if (st.probe) {
-        st.probe->mismatch = true;
-        break;
-      }
       st.unreadableSkipped++;
       continue;
     }
@@ -1128,6 +1119,8 @@ bool canKeepIndex(const ClixHeader& header, const bool readMetadata) {
   stats.books = stats.unchanged = stats.metadataReused = count;
   stats.folders = scan.folderId;
   stats.enriched = scan.enriched;
+  stats.unreadableSkipped = scan.unreadableSkipped;
+  stats.unreadableSkipped = scan.unreadableSkipped;
   buildControl.progress.books = count;
   setBuildPhase(BuildPhase::Organizing);
   return InventoryResult::Unchanged;

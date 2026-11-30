@@ -1,5 +1,6 @@
 // The harness includes the production batch block; only storage/ZIP I/O is mocked.
 #include <ArenaVector.h>
+#include <CancellationCheck.h>
 
 #include <algorithm>
 #include <cassert>
@@ -57,7 +58,12 @@ struct ZipFile {
   void close() { closed = true; }
 };
 
-bool runBatch(uint16_t spineCount, unsigned failAllocation = 0) {
+bool runBatch(uint16_t spineCount, unsigned failAllocation = 0, unsigned cancelAfter = 0) {
+  unsigned remaining = cancelAfter;
+  const CancellationCheck checkpoint{&remaining, [](void* context) {
+    return --*static_cast<unsigned*>(context) == 0;
+  }};
+  const auto* cancellation = cancelAfter ? &checkpoint : nullptr;
   Arena metadataArena;
   metadataArena.failAllocation = failAllocation;
   ArenaVector<uint32_t> spineSizes(metadataArena);
@@ -71,6 +77,11 @@ bool runBatch(uint16_t spineCount, unsigned failAllocation = 0) {
     return true;
   };
   const bool success = run();
+  if (cancelAfter) {
+    assert(!success && !lowMemoryFailure && zip.closed);
+    assert(zip.batchSizes.size() == (cancelAfter - 1) / 2048);
+    return false;
+  }
   if (failAllocation && spineCount >= LARGE_SPINE_THRESHOLD) {
     assert(!success && lowMemoryFailure && zip.closed);
     return false;
@@ -96,5 +107,7 @@ int main() {
   for (uint16_t count : {299, 300, 2048, 2049, 4096, 5000, 65535}) assert(runBatch(count));
   assert(!runBatch(5000, 1));
   assert(!runBatch(5000, 2));
+  assert(!runBatch(5000, 0, 1));
+  assert(!runBatch(5000, 0, 2050));
   assert(errors == 2);
 }

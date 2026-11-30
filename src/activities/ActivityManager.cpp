@@ -1431,6 +1431,11 @@ Activity* ActivityManager::findEpubReader() const {
   return reader != stackActivities.rend() ? reader->get() : nullptr;
 }
 
+void ActivityManager::setFadingFix(const bool enabled) {
+  RenderLock lock;
+  renderer.setFadingFix(enabled && CrossPointSettings::fadingFixSupported());
+}
+
 void ActivityManager::persistGlobalSettings() {
   // A modal may be current while its EPUB reader, which owns the per-book
   // override, remains on the stack. Let that reader protect the global write.

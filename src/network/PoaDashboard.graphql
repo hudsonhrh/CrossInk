@@ -1,0 +1,41 @@
+query Dashboard($wallet:Bytes!,$since:BigInt!,$exclude:[Bytes!]!,$outsidePin:[String!]!,$pin:String!,$pinned:Boolean!) {
+  _meta{block{number timestamp hash} hasIndexingErrors}
+  orgRegistryContracts(first:2){totalOrgs}
+  universalAccountRegistries(first:2){totalAccounts identity:accounts(first:2,where:{username:"hudsonhrh",isDeleted:false}){id user username}}
+  paymasterHubContracts(first:2){id totalFeesCollected solidarityDistributionPaused donations:solidarityEvents(first:17,orderBy:id,where:{eventType:DonationReceived}){id amount} orgConfigs(first:17,orderBy:orgId){orgId totalSolidarityReceived stats{totalUserOps totalGasSponsored}}}
+  users(first:17,orderBy:lastActiveAt,orderDirection:desc){address lastActiveAt}
+  roles:subjectMemberships(first:33,orderBy:id,where:{user:$wallet,accepted:true,subject_:{kind:Role},organization_not_in:$exclude}){ id user accepted ruleKind emailVerified vouchCount vouchEpoch authority{id} subject{subjectId name defaultAllow vouchConfig{quorum epoch} role{isUserRole}} organization{...MembershipOrg}}
+  hats:roleWearers(first:33,orderBy:id,where:{wearer:$wallet,isActive:true,role_:{isUserRole:true,organization_not_in:$exclude}}){ id wearer isActive role{name isUserRole hat{active} organization{...MembershipOrg}} wearerEligibility{eligible standing}}
+  managers:taskManagers(first:65,orderBy:id){id projects(first:129){
+    last:tasks(first:1,orderBy:taskId,orderDirection:desc){n:taskId}
+    todo:tasks(first:1000,orderBy:taskId,where:{status_not:Completed}){n:taskId}
+  }}
+  bounties:tasks(first:129,orderBy:id,where:{status:Completed,bountyPayout_gt:"0"}){id status bountyToken bountyPayout}
+  openBounties:tasks(first:129,orderBy:id,where:{status:Open,bountyPayout_gt:"0",project_:{deleted:false}}){id status bountyToken bountyPayout project{deleted}}
+  claims:distributions(first:129,orderBy:id,where:{totalClaimed_gt:"0"}){id payoutToken totalClaimed}
+  review:tasks(first:65,where:{status:Submitted,project_:{deleted:false}}){
+    id taskManager title status project{title deleted} payout bountyToken bountyPayout metadataHash submissionHash metadata{id description}
+    latestSubmission{metadata{id description:submission}}
+  }
+  originals:taskMetadata_collection(first:33,where:{task_:{assignee:$wallet,status:Submitted}}){id description dueDate}
+  people:users(first:17,orderBy:id,where:{address:$wallet,id_not_in:$outsidePin,organization_not_in:$exclude}){...Person organization{...Org}}
+  pinUser:user(id:$pin) @include(if:$pinned){...Person}
+  pin:organization(id:"0xa71879ef0e38b15fe7080196c0102f859e0ca8e7b8c0703ec8df03c66befd069") @include(if:$pinned){...Org holder:users(first:2,where:{address:$wallet}){id address participationTokenBalance}}
+}
+fragment MembershipOrg on Organization {id name topHatId membershipAuthority{id isRouterBound cutoverAt}}
+fragment Org on Organization { id name metadata{description useTokenSymbol} participationToken{symbol totalSupply} activity:users(first:1,orderBy:lastActiveAt,orderDirection:desc,where:{membershipStatus:Active}){lastActiveAt} taskManager{id}
+  executorContract{id}
+  paymentManager{id distributionCounter distributions(first:17,orderBy:distributionId){distributionId payoutToken totalAmount totalClaimed status}}
+  hybridVoting{id
+  open:proposals(first:4,orderBy:endTimestamp,where:{status:Active,endTimestamp_gt:$since}){...Hybrid}
+  latest:proposals(first:1,orderBy:createdAtBlock,orderDirection:desc){...Hybrid}
+  executed:proposals(first:1,orderBy:createdAtBlock,orderDirection:desc,where:{status:Executed}){...Hybrid}}
+  directDemocracyVoting{id
+  open:ddvProposals(first:4,orderBy:endTimestamp,where:{status:Active,endTimestamp_gt:$since}){...Direct}
+  latest:ddvProposals(first:1,orderBy:createdAtBlock,orderDirection:desc){...Direct}}}
+fragment Hybrid on Proposal {proposalId title startTimestamp endTimestamp status createdAtBlock isValid metadata{description} votes(first:1,where:{voter:$wallet}){voter}}
+fragment Direct on DDVProposal {proposalId title startTimestamp endTimestamp status createdAtBlock isValid metadata{description} votes(first:1,where:{voter:$wallet}){voter}}
+fragment Person on User {id address participationTokenBalance totalVotes totalTasksCompleted
+  assignedTasks(first:5,orderBy:assignedAt,orderDirection:desc,where:{status_in:[Assigned,Submitted]}){id title status assignedAt submittedAt taskManager assignee project{title deleted} payout bountyToken bountyPayout claimDeadline absoluteDeadline metadataHash submissionHash metadata{id description dueDate}}
+  hybridVotes(first:3,orderBy:votedAt,orderDirection:desc){id votedAt voter proposal{title metadata{description} hybridVoting{organization{id}}}}
+  ddvVotes(first:3,orderBy:votedAt,orderDirection:desc){id votedAt voter proposal{title metadata{description} directDemocracyVoting{organization{id}}}}}

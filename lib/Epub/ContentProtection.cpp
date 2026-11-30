@@ -9,7 +9,7 @@
 
 #include <Arduino.h>
 #include <ByteSource.h>
-#include <ContentProtection.h>
+#include "EpubContentProtection.h"
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -87,7 +87,8 @@ class ProtectedBookDecryptor : public ContentDecryptor {
 
 }  // namespace
 
-std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath, std::string& err) {
+std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath, std::string& err,
+                                                     const CancellationCheck* cancellation) {
   err.clear();
   // Heap at open for crash reports: free vs largest block tells fragmentation
   // (largest collapses) from a leak.
@@ -95,10 +96,10 @@ std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath,
 
   // The reader's ZIP lookup scans without retaining a directory index.
   size_t manifestSize = 0;
-  if (!ZipFile(epubPath).getInflatedFileSize("META-INF/encryption.xml", &manifestSize)) return nullptr;
+  if (!ZipFile(epubPath, nullptr, cancellation).getInflatedFileSize("META-INF/encryption.xml", &manifestSize)) return nullptr;
   {
     EncryptionManifestProbe manifest;
-    if (!manifest.setup() || !ZipFile(epubPath).readFileToStream("META-INF/encryption.xml", manifest, 512) ||
+    if (!manifest.setup() || !ZipFile(epubPath, nullptr, cancellation).readFileToStream("META-INF/encryption.xml", manifest, 512) ||
         !manifest.finish()) {
       LOG_ERR("CPRO", "Cannot read encryption manifest");
       err = "cannot read encryption manifest";
@@ -166,6 +167,10 @@ std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath,
   auto decryptor = makeUniqueNoThrow<ProtectedBookDecryptor>(epubPath, std::move(book));
   if (!decryptor) err = "out of memory";
   return decryptor;
+}
+
+std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath, std::string& err) {
+  return openProtectedBook(epubPath, err, nullptr);
 }
 
 }  // namespace content

@@ -159,6 +159,8 @@ add_test(NAME StorageAndBrowsingRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_storage_and_browsing_ports.py)
 add_test(NAME PiccoSleepRenderLockRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/scripts/test_picco_sleep_render_lock.py)
+add_test(NAME FirmwareReleaseFixes
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_firmware_release_fixes.py)
 add_test(NAME TxtIndexRecovery
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_txt_index_recovery.py)
 add_test(NAME RecentTxtProgressRegression
@@ -236,7 +238,8 @@ if(NODE_EXECUTABLE)
   add_test(NAME TransferWebSocketRegression
     COMMAND ${NODE_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_transfer_websocket.cjs)
   add_test(NAME PrepareUploadedEpubBrowserRegression
-    COMMAND ${NODE_EXECUTABLE} --test ${REPO_ROOT}/test/scripts/test_prepare_upload.cjs)
+    COMMAND ${NODE_EXECUTABLE} --test ${REPO_ROOT}/test/scripts/test_prepare_upload.cjs
+            ${REPO_ROOT}/test/scripts/test_prepare_upload_deadlines.cjs)
 endif()
 add_subdirectory(progress_sync)
 add_test(NAME WebDavCredentialsRegression

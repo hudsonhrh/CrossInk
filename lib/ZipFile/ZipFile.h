@@ -1,4 +1,6 @@
 #pragma once
+
+#include <CancellationCheck.h>
 #include <HalStorage.h>
 #include <InflateStream.h>
 
@@ -118,11 +120,13 @@ class ZipFile {
   bool loadFileStatSlim(const char* filename, FileStatSlim* fileStat);
   long getDataOffset(const FileStatSlim& fileStat);
   bool loadZipDetails();
+  const CancellationCheck* cancellation;
   bool enumerateFilePathsImpl(void* context, void (*callback)(void*, std::string_view));
 
  public:
-  explicit ZipFile(const std::string& filePath, ZipDirectoryCache* cache = nullptr)
-      : filePath(filePath), directoryCache(cache) {}
+  explicit ZipFile(const std::string& filePath, ZipDirectoryCache* cache = nullptr,
+                   const CancellationCheck* cancellation = nullptr)
+      : filePath(filePath), directoryCache(cache), cancellation(cancellation) {}
   ~ZipFile() = default;
   // Zip file can be opened and closed by hand in order to allow for quick calculation of inflated file size
   // It is NOT recommended to pre-open it for any kind of inflation due to memory constraints

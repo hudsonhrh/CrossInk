@@ -163,6 +163,16 @@ bool canSendNearby(const std::string& path) {
          FsHelpers::hasPngExtension(path) || FsHelpers::hasBmpExtension(path);
 }
 
+bool deleteFile(const std::string& fullPath) {
+  if (!Storage.remove(fullPath.c_str())) {
+    LOG_ERR("BookActions", "Failed to delete file: %s", fullPath.c_str());
+    return false;
+  }
+
+  clearFileMetadata(fullPath);
+  return true;
+}
+
 void clearFileMetadata(const std::string& fullPath) {
   if (FsHelpers::hasEpubExtension(fullPath)) {
     Epub(fullPath, "/.crosspoint").clearCache();

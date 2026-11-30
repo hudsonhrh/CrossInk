@@ -151,7 +151,8 @@ std::unique_ptr<uint32_t[]> lookupSmallSpineSizes(serialization::BufferedFileRea
 
 /* ============= WRITING / BUILDING FUNCTIONS ================ */
 
-bool BookMetadataCache::beginWrite() {
+bool BookMetadataCache::beginWrite(const CancellationCheck* check) {
+  cancellation = check;
   loaded = false;
   bookFile.close();
   lowMemoryFailure = false;
@@ -159,6 +160,13 @@ bool BookMetadataCache::beginWrite() {
   spineCount = 0;
   tocCount = 0;
   return true;
+}
+
+void BookMetadataCache::discardBuild() {
+  passOut.reset();
+  if (spineFile) spineFile.close();
+  if (tocFile) tocFile.close();
+  cleanupTmpFiles();
 }
 
 bool BookMetadataCache::beginContentOpfPass() {
@@ -207,6 +215,10 @@ bool BookMetadataCache::beginTocPass() {
       return false;
     }
     for (int i = 0; i < spineCount; i++) {
+      if (CancellationCheck::requested(cancellation)) {
+        endTocPass();
+        return false;
+      }
       SpineEntry entry;
       if (!readSpineEntryFrom(spineFile, spineBytes, entry)) {
         LOG_ERR("BMC", "Failed reading temporary spine row %d", i);
@@ -286,7 +298,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   }
   // writeBookData owns the buffers: even on an error their destructors run
   // while their files are open. A failed build must never publish its header.
-  const bool written = writeBookData(epubPath, metadata) && bookFile.sync();
+  const bool written =
+      writeBookData(epubPath, metadata) && !CancellationCheck::requested(cancellation) && bookFile.sync();
   const bool closed = bookFile.close();
   spineFile.close();
   tocFile.close();
@@ -340,6 +353,7 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
 
   // Loop through spine entries, writing LUT positions
   for (int i = 0; i < spineCount; i++) {
+    if (CancellationCheck::requested(cancellation)) return false;
     const uint32_t pos = spineIn.position();
     SpineEntry entry;
     if (!readSpineEntryFrom(spineIn, spineFileSize, entry)) return false;
@@ -351,6 +365,7 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
 
   // Loop through toc entries, writing LUT positions
   for (int i = 0; i < tocCount; i++) {
+    if (CancellationCheck::requested(cancellation)) return false;
     const uint32_t pos = tocIn.position();
     TocEntry entry;
     if (!readTocEntryFrom(tocIn, tocFileSize, entry)) return false;
@@ -380,6 +395,7 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
   }
   if (!tocIn.seek(0)) return false;
   for (int j = 0; j < tocCount; j++) {
+    if (CancellationCheck::requested(cancellation)) return false;
     TocEntry tocEntry;
     if (!readTocEntryFrom(tocIn, tocFileSize, tocEntry)) return false;
     if (tocEntry.spineIndex >= 0 && tocEntry.spineIndex < spineCount) {
@@ -389,7 +405,7 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
     }
   }
 
-  ZipFile zip(epubPath);
+  ZipFile zip(epubPath, nullptr, cancellation);
   // Pre-open zip file to speed up size calculations
   if (!zip.open()) {
     LOG_ERR("BMC", "Could not open EPUB zip for size calculations");
@@ -423,6 +439,10 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
       return false;
     }
     for (int i = 0; i < spineCount; i++) {
+      if (CancellationCheck::requested(cancellation)) {
+        zip.close();
+        return false;
+      }
       SpineEntry entry;
       if (!readSpineEntryFrom(spineIn, spineFileSize, entry)) {
         zip.close();
@@ -460,6 +480,10 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
   int batchStart = -1;
   std::unique_ptr<uint32_t[]> smallSizes;
   for (int i = 0; i < spineCount; i++) {
+    if (CancellationCheck::requested(cancellation)) {
+      zip.close();
+      return false;
+    }
     // Each batch can cost a complete directory scan. Require that many recent
     // wraps before trading away the forward cursor: a reversed cover/title
     // followed by correctly packaged chapters should stay on the cheap path.
@@ -534,6 +558,7 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
   // Loop through toc entries from toc file writing to book.bin
   if (!tocIn.seek(0)) return false;
   for (int i = 0; i < tocCount; i++) {
+    if (CancellationCheck::requested(cancellation)) return false;
     TocEntry tocEntry;
     if (!readTocEntryFrom(tocIn, tocFileSize, tocEntry)) return false;
     writeTocEntryTo(bookOut, tocEntry);
@@ -584,6 +609,7 @@ bool BookMetadataCache::findSpineRow(const std::string& href, int16_t& index) {
   SpineEntry entry;
   const size_t spineBytes = spineFile.size();
   for (uint16_t i = 0; i < indexedRows; ++i) {
+    if (CancellationCheck::requested(cancellation)) return false;
     if (spineRows[i].hash != hash) continue;
     if (!spineFile.seek(spineRows[i].offset) || !readSpineEntryFrom(spineFile, spineBytes, entry)) return false;
     if (entry.href == href) {
@@ -597,6 +623,7 @@ bool BookMetadataCache::findSpineRow(const std::string& href, int16_t& index) {
   if (indexedRows >= spineCount) return true;
   if (!spineFile.seek(nextRowOffset)) return false;
   for (uint16_t i = indexedRows; i < spineCount; ++i) {
+    if (CancellationCheck::requested(cancellation)) return false;
     if (!readSpineEntryFrom(spineFile, spineBytes, entry)) return false;
     if (spineRows) {
       spineRows[i] = {static_cast<uint32_t>(fnvHash64(entry.href)), nextRowOffset};

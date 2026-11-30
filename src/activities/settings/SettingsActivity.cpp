@@ -1478,7 +1478,13 @@ void SettingsActivity::toggleCurrentSetting() {
   if (setting.type == SettingType::TOGGLE && setting.valuePtr != nullptr) {
     // Toggle the boolean value using the member pointer
     const bool currentValue = SETTINGS.*(setting.valuePtr);
-    SETTINGS.*(setting.valuePtr) = !currentValue;
+    if (setting.valuePtr == &CrossPointSettings::fadingFix) {
+      RenderLock lock(*this);
+      SETTINGS.fadingFix = !currentValue;
+      renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
+    } else {
+      SETTINGS.*(setting.valuePtr) = !currentValue;
+    }
   } else if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     const uint8_t currentValue = SETTINGS.*(setting.valuePtr);
     const uint8_t currentIndex = enumDisplayIndexForRawValue(setting, currentValue);

@@ -4,6 +4,11 @@
 
 - Prepare an X4 Pro SD card on an Apple Silicon Mac with the [Card Preparer](docs/card-preparer.md). It builds EPUB metadata and stylesheet caches and Lyra Carousel thumbnails for supported grayscale XTCH books before the first open.
 - On X4 Pro, selecting **Optimize EPUB** in the web uploader also prepares the new book for its first open. Turn off **Prepare for First Open** in Advanced Mode for a quicker transfer.
+- Added a native **Poa Dashboard** with registered organizations and distinct 30-day active wallets across Arbitrum and Gnosis, plus hudsonhrh’s tasks and ballots and organization voting and review. Open Protocol for adoption details, Solidarity flows, and gas sponsorship. Refresh over Wi-Fi and browse offline. The overview shows the saved update date. Proposal details show upcoming voting dates and identify when the saved vote status predates a voting window change.
+- Open claimed tasks to read descriptions, payouts, bounties, projects and deadlines. Read proposal and ballot descriptions and see each organization’s purpose and your participation offline.
+- The Poa Dashboard overview shows total tasks, completed tasks, cash paid, and the USD-equivalent value of bounties offered on Open tasks. Open Protocol for paid task bounties, revenue share paid, and adoption figures. In landscape, the protocol and profile summaries sit side by side above Organizations.
+- Organization overviews show the chain in regular weight beside the bold organization name, Treasury and Your share side by side, and a dedicated proposal list. Open Tasks to review to browse submitted work by organization, with project, indexed descriptions and payout details available offline after refresh. Open Treasury for Finance, including the estimated USD held in the treasury and bounty pool, revenue share paid, and the amount still claimable. Open About from the organization’s identity line. Refresh updates saved balances for offline browsing.
+
 - On X4 Pro, the Dashboard shows the last 30 days of reading time and your current streak. Tap the grid or open the last page of Reading Stats to explore the last 30 days and a six-month calendar. The six-month grid spans the screen in one strip, with one column per week. The shading extends to a three-hour top bracket for frequent long readers. Turn off **Show Reading Heatmap** in Reading Stats settings to restore the original Dashboard footer.
 - Mark an EPUB as a short read from the Library, File Browser, or reader Settings. Reading Stats shows Books Read until you mark your first short read, then shows both completion counts. Choose Articles in Reading Stats settings if you prefer that label.
 - Support BOOX Picco and EEGO Reader A4 with touch, frontlight controls, and USB Drive support. Picco also supports its slide switch and tilt page turns.
@@ -77,6 +82,19 @@
 
 ### Fixed
 
+- Library and File Browser report failed deletions and preserve the book’s position, bookmarks, and clippings when the source file stays on the SD card.
+- XTC books recover the last saved page after an interrupted progress write, including on the Current Page sleep screen.
+- Refreshing an unchanged Library skips rewriting the index when the card contains empty books or unsupported filename lengths.
+- On X4 Pro, Back on the reader or Cancel in the web uploader stops EPUB preparation. The uploader can send Cancel while the start reply is pending and stops the batch if it cannot confirm the preparation result. The uploaded book stays available.
+- The Poa Dashboard shows later review tasks when an earlier cached record is unreadable and offers Refresh on the review list. Refresh keeps the reviewed organization selected in All Organizations and shows a zero count when its queue clears.
+- Clipping details offer Retry when a read fails and still let you jump to the saved location.
+- Firmware updates show progress without a percentage until the download size is known.
+- The X3/X4 fading fix applies on the first frame after startup and updates safely when the setting changes.
+
+- X3/X4 firmware with the Poa Dashboard fits the existing OTA slots with or without web asset minification.
+- Restored the Picco USB sleep regression test and fixed the GCC 15 macOS build of the reading-session journal tests.
+- The Poa Dashboard retains offline descriptions during partial refreshes and keeps the last saved snapshot when an SD read or write fails. Reopen a description to retry a failed read.
+- Poa bounties use the token’s decimals and symbol on the matching chain. Unrecognized tokens show base units. Long dashboard descriptions wrap and mark when the reading limit is reached.
 - On X4 Pro, turning from a grayscale XTCH page to black-and-white content drives the new page across the whole panel to clear residual gray.
 - Illustrated EPUB pages now follow the selected page refresh interval, including consecutive pages with images.
 - On X4 Pro, going to sleep with a custom image or book cover erases the outgoing page earlier, reducing the ink that can show through the artwork.

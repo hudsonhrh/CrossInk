@@ -225,6 +225,7 @@ class ActivityManager {
   bool handleShortcutAction(CrossPointSettings::SHORT_PWRBTN action);
   bool handleQuickLockUnlock(QuickLockTrigger trigger);
   void persistGlobalSettings();
+  void setFadingFix(bool enabled);
   bool beginGlobalSettingsEdit();
   void endGlobalSettingsEdit();
   void notifyInputLockChanged(bool locked);

@@ -1065,8 +1065,8 @@ ClippingStore::ClippedBookStep ClippingStore::nextClippedEpub(uint64_t& position
 void ClippingStore::deleteForFilePath(const std::string& filePath, const std::string& bookType) {
   SyncFiles::removeAll(syncStatePath(filePath).c_str());
   const std::string path = storeFilePathForBook(filePath, bookType);
-  if (Storage.exists(path.c_str())) {
-    Storage.remove(path.c_str());
+  if (Storage.exists(path.c_str()) && !Storage.remove(path.c_str())) {
+    LOG_ERR("CLP", "Failed to delete clipping file: %s", path.c_str());
   }
 }
 

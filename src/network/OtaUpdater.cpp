@@ -178,8 +178,8 @@ extern esp_err_t esp_crt_bundle_attach(void* conf);
 size_t totalBytesReceived = 0;
 
 struct OtaInstallContext {
-  size_t* processedSize = nullptr;
-  size_t totalSize = 0;
+  size_t& processed;
+  size_t& total;
   size_t lastProgressBytes = 0;
   int lastReportedPct = -1;
   OtaUpdater::ProgressCallback onProgress = nullptr;
@@ -201,15 +201,15 @@ esp_err_t release_manifest_event_handler(esp_http_client_event_t* event) {
   return ESP_OK;
 }
 
-void notifyOtaProgress(OtaInstallContext* ctx, const bool force) {
-  if (ctx == nullptr || ctx->onProgress == nullptr || ctx->processedSize == nullptr || ctx->totalSize == 0) return;
+void notifyOtaProgress(OtaInstallContext& ctx, const bool force) {
+  if (!ctx.onProgress) return;
 
-  const size_t processed = *ctx->processedSize;
-  const int pct = static_cast<int>(static_cast<uint64_t>(processed) * 100 / ctx->totalSize);
-  if (force || pct != ctx->lastReportedPct || processed - ctx->lastProgressBytes >= OTA_PROGRESS_UPDATE_BYTES) {
-    ctx->lastReportedPct = pct;
-    ctx->lastProgressBytes = processed;
-    ctx->onProgress(ctx->progressCtx);
+  const int pct = OtaUpdater::Progress{ctx.processed, ctx.total}.percentage();
+  if (force || pct != ctx.lastReportedPct ||
+      ctx.processed - ctx.lastProgressBytes >= OTA_PROGRESS_UPDATE_BYTES) {
+    ctx.lastReportedPct = pct;
+    ctx.lastProgressBytes = ctx.processed;
+    ctx.onProgress(ctx.progressCtx);
   }
 }
 
@@ -279,8 +279,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   otaUrl.clear();
   otaSha256.clear();
   otaSize = 0;
-  processedSize = 0;
-  totalSize = 0;
 
   esp_err_t esp_err;
   ReleaseJsonParser releaseParser(isMatchingFirmwareAssetName);
@@ -346,7 +344,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   otaUrl = releaseParser.getFirmwareUrl();
   otaSha256 = releaseParser.getFirmwareSha256();
   otaSize = releaseParser.getFirmwareSize();
-  totalSize = otaSize;
   updateAvailable = true;
 
   LOG_DBG("OTA", "Found update: tag=%s size=%zu sha256=%s", latestVersion.c_str(), otaSize,
@@ -391,8 +388,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return JSON_PARSE_ERROR;
   }
 
-  processedSize = 0;
-
   const esp_partition_t* updatePartition = esp_ota_get_next_update_partition(nullptr);
   if (updatePartition == nullptr || updatePartition == esp_ota_get_running_partition()) {
     LOG_ERR("OTA", "No OTA update partition found");
@@ -406,10 +401,9 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // OTA reports download and flash as one unit of work, so the progress bar
   // advances monotonically instead of reaching 100% at staging and restarting.
   size_t stagingWork = otaSize;
-  totalSize = stagingWork > 0 ? stagingWork * 2 : 0;
-  OtaInstallContext installCtx;
-  installCtx.processedSize = &processedSize;
-  installCtx.totalSize = totalSize;
+  processedSize = 0;
+  OtaInstallContext installCtx{processedSize, totalSize};
+  installCtx.total = stagingWork * 2;
   installCtx.onProgress = onProgress;
   installCtx.progressCtx = ctx;
 
@@ -441,11 +435,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
       [&](const size_t downloaded, const size_t total) {
         if (stagingWork == 0 && total > 0) {
           stagingWork = total;
-          totalSize = stagingWork * 2;
-          installCtx.totalSize = totalSize;
+          installCtx.total = stagingWork * 2;
         }
-        processedSize = downloaded;
-        notifyOtaProgress(&installCtx, false);
+        installCtx.processed = downloaded;
+        notifyOtaProgress(installCtx, false);
       },
       nullptr, "", "", std::move(downloadOptions));
 
@@ -454,7 +447,8 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
       LOG_INF("OTA", "Update cancelled");
       return CANCELLED_ERROR;
     }
-    LOG_ERR("OTA", "Firmware download failed after %zu/%zu bytes", processedSize, totalSize);
+    LOG_ERR("OTA", "Firmware download failed after %zu/%zu bytes", installCtx.processed,
+            installCtx.total);
     return HTTP_ERROR;
   }
 
@@ -504,16 +498,15 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // This call is the first operation that can erase/write the OTA partition.
   // The file passed all checks immediately above, including the board tag.
   if (stagingWork == 0) stagingWork = stagedSize;
-  processedSize = stagingWork;
-  totalSize = stagingWork + stagedSize;
-  installCtx.totalSize = totalSize;
+  installCtx.processed = stagingWork;
+  installCtx.total = stagingWork + stagedSize;
+  notifyOtaProgress(installCtx, true);
   const auto flashResult = firmware_flash::flashValidatedFile(
       stagedFile,
       [](const size_t written, const size_t total, void* context) {
         auto* install = static_cast<OtaInstallContext*>(context);
-        const size_t stagingBytes = install->totalSize > total ? install->totalSize - total : 0;
-        *install->processedSize = stagingBytes + written;
-        notifyOtaProgress(install, false);
+        install->processed = install->total - total + written;
+        notifyOtaProgress(*install, false);
       },
       &installCtx);
   stagedFile.close();
@@ -523,8 +516,8 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return flashResult == firmware_flash::Result::OOM ? OOM_ERROR : INTERNAL_UPDATE_ERROR;
   }
 
-  notifyOtaProgress(&installCtx, true);
-  LOG_INF("OTA", "Update completed: %zu bytes", processedSize);
+  notifyOtaProgress(installCtx, true);
+  LOG_INF("OTA", "Update completed: %zu bytes", installCtx.processed);
   return OK;
 }
 #endif

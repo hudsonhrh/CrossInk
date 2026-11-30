@@ -31,6 +31,7 @@ inline std::string failOpenPath;
 inline std::string failClosePath;
 inline std::string failSyncPath;
 inline std::string failWritePath;
+inline std::string failRemovePath;
 inline unsigned parses = 0;
 inline unsigned reads = 0;
 inline unsigned seeks = 0;
@@ -69,6 +70,7 @@ inline void reset() {
   failClosePath.clear();
   failSyncPath.clear();
   failWritePath.clear();
+  failRemovePath.clear();
   parses = 0;
   reads = 0;
   seeks = 0;
@@ -174,15 +176,18 @@ class HalFile {
   }
   size_t getName(char* out, const size_t size) {
     const std::string name = path.substr(path.find_last_of('/') + 1);
-    if (size > 0) {
-      std::strncpy(out, name.c_str(), size);
-      out[size - 1] = '\0';
+    if (size == 0) return 0;
+    if (name.size() >= size) {
+      out[0] = '\0';
+      return 0;
     }
+    std::memcpy(out, name.c_str(), name.size() + 1);
     return name.size();
   }
   uint32_t modificationTime() const { return node ? node->time : 0; }
   uint32_t creationTime() const { return node ? node->created : 0; }
   uint64_t fileSize64() const { return node ? node->bytes.size() : 0; }
+  size_t size() const { return fileSize(); }
   size_t fileSize() const { return static_cast<size_t>(fileSize64()); }
   size_t position() const { return pos; }
   bool seekSet(const size_t offset) {
@@ -285,6 +290,7 @@ class HalStorage {
     return openFileForWrite(module, path.c_str(), file);
   }
   bool remove(const char* path) {
+    if (fake::failRemovePath == path) return false;
     if (fake::files.erase(path) == 0) return false;
     ++fake::successfulRemovals;
     return true;

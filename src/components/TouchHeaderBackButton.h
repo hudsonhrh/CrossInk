@@ -20,6 +20,7 @@ struct Layout {
 };
 
 Layout layout(const Rect& header);
+Layout layout(const Rect& header, int verticalOffset);
 int height(const ThemeMetrics& metrics, const MappedInputManager& input);
 Rect headerRect(const GfxRenderer& renderer, const MappedInputManager& input);
 Rect headerRect(const GfxRenderer& renderer, const MappedInputManager& input, const Rect& area);

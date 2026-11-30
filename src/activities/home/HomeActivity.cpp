@@ -33,6 +33,7 @@
 #include "FilenameFontSystem.h"
 #include "GlobalActions.h"
 #include "MappedInputManager.h"
+#include "PoaStatsActivity.h"
 #include "RecentBookProgress.h"
 #include "RecentBooksStore.h"
 #include "SavedItemsHomeActivity.h"
@@ -62,6 +63,7 @@ enum class HomeMenuAction {
   Library,
   Plugins,
   ReadingStats,
+  PoaStats,
   Bookmarks,
   FileTransfer,
   Settings,
@@ -260,6 +262,10 @@ HomeMenuEntries buildHomeMenuItems(bool hasPlugins, bool hasReadingStats, bool h
   return items;
 }
 
+bool isDashboardTheme() {
+  return static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::DASHBOARD;
+}
+
 HomeMenuEntries buildMinimalMenuItems(bool hasPlugins, bool hasReadingStats, bool hasBookmarks, bool hasClippings) {
   HomeMenuEntries items;
   if (SETTINGS.isLibraryFileBrowserSwapped()) {
@@ -279,6 +285,9 @@ HomeMenuEntries buildMinimalMenuItems(bool hasPlugins, bool hasReadingStats, boo
   }
 
   items.push({tr(STR_FILE_TRANSFER), Transfer, HomeMenuAction::FileTransfer});
+  if (isDashboardTheme()) {
+    items.push({tr(STR_POA_STATS), Chart, HomeMenuAction::PoaStats});
+  }
   return items;
 }
 
@@ -321,10 +330,6 @@ int findMenuActionIndex(const HomeMenuEntries& items, HomeMenuAction action) {
 
 bool isMinimalTheme() {
   return static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::MINIMAL;
-}
-
-bool isDashboardTheme() {
-  return static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::DASHBOARD;
 }
 
 bool usesMinimalHomeInteraction() { return isMinimalTheme() || isDashboardTheme(); }
@@ -1496,6 +1501,22 @@ void HomeActivity::loop() {
           case HomeMenuAction::ReadingStats:
             onReadingStatsOpen();
             break;
+          case HomeMenuAction::PoaStats: {
+            auto stats = makeUniqueNoThrow<PoaStatsActivity>(renderer, mappedInput);
+            if (stats) {
+#if FREEINK_DEVICE_X4PRO
+              startActivityForResult(std::move(stats), [this](const ActivityResult&) {
+                RenderLock lock(*this);
+                setRestoreRefreshMode(HalDisplay::HALF_REFRESH);
+              });
+#else
+              startActivityForResult(std::move(stats), nullptr);
+#endif
+            } else {
+              LOG_ERR("HOME", "Cannot open Poa Stats");
+            }
+            break;
+          }
           case HomeMenuAction::Bookmarks:
             onSavedItemsOpen();
             break;
@@ -1749,6 +1770,8 @@ void HomeActivity::loop() {
         break;
       case HomeMenuAction::Settings:
         onSettingsOpen();
+        break;
+      case HomeMenuAction::PoaStats:
         break;
     }
   };
