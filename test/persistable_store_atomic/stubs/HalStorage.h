@@ -10,6 +10,7 @@
 
 class HalFile {
  public:
+  inline static size_t writeCalls = 0;
   explicit HalFile(String content = {}) : content(std::move(content)) {}
   explicit HalFile(std::string* output, bool shortWrite, bool syncOk, bool closeOk)
       : output(output), shortWrite(shortWrite), syncOk(syncOk), closeOk(closeOk) {}
@@ -24,6 +25,7 @@ class HalFile {
     return static_cast<int>(count);
   }
   size_t write(const uint8_t* bytes, size_t length) {
+    ++writeCalls;
     if (shortWrite && length) --length;
     if (output) output->append(reinterpret_cast<const char*>(bytes), length);
     return length;
@@ -53,6 +55,7 @@ class HalStorage {
     shortWrite = failSync = failClose = false;
     failRenameFrom.clear();
     writeAttempts = 0;
+    HalFile::writeCalls = 0;
     failWrite = false;
     failBulkRead = false;
     bulkReadAttempts = 0;

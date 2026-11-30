@@ -19,6 +19,22 @@ class PersistableStoreAtomicTest : public testing::Test {
   void SetUp() override { Storage.reset(); }
 };
 
+TEST_F(PersistableStoreAtomicTest, StreamsSmallJsonFieldsInBoundedCardWrites) {
+  JsonDocument doc;
+  for (unsigned i = 0; i < 64; ++i) {
+    auto row = doc["books"].add<JsonObject>();
+    row["path"] = "/fixture.epub";
+    row["order"] = i;
+  }
+  ASSERT_TRUE(PersistableStoreBase::writeDocToFileAtomically(STORE_PATH, doc));
+  std::string expected;
+  serializeJson(doc, expected);
+  EXPECT_EQ(Storage.readFile(STORE_PATH), expected);
+  RecordProperty("card_writes", static_cast<int>(HalFile::writeCalls));
+  EXPECT_GT(HalFile::writeCalls, 1u);
+  EXPECT_LE(HalFile::writeCalls, (expected.size() + 127) / 128);
+}
+
 TEST_F(PersistableStoreAtomicTest, RestoresOriginalWhenReplacementRenameFails) {
   ASSERT_TRUE(PersistableStoreBase::writeDocToFile(STORE_PATH, documentWithPath("/old.epub")));
   Storage.failNextRenameFrom(std::string(STORE_PATH) + ".tmp");

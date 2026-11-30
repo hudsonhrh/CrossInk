@@ -7,6 +7,7 @@
 #include <cctype>
 
 #include "AtomicFile.h"
+#include "PrintSerialization.h"
 
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
   return writeDocToFileAtomic(path, doc);
@@ -187,8 +188,12 @@ bool PersistableStoreBase::writeDocToFileAtomic(const char* path, const JsonDocu
   HalFile file;
   if (!Storage.openFileForWrite("PERSIST", temporary.c_str(), file)) return false;
   const size_t expected = measureJson(doc);
-  const size_t written = serializeJson(doc, file);
-  const bool synced = written == expected && file.sync();
+  // ArduinoJson emits individual delimiters and characters. Batch them before
+  // taking the SD lock, while keeping memory bounded on a C3 task stack.
+  uint8_t buffer[256];
+  serialization::BufferedFilePrint output(file, buffer, sizeof(buffer));
+  const size_t written = serializeJson(doc, output);
+  const bool synced = written == expected && output.commit() && file.sync();
   const bool closed = file.close();
   if (!synced || !closed) {
     LOG_ERR("PERSIST", "Could not write/sync %s", temporary.c_str());
