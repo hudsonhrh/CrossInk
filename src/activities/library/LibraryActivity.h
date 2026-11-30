@@ -10,6 +10,7 @@
 #include <string>
 
 #include "LibraryInputBuffer.h"
+#include "RecentBadgeWork.h"
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
 #include "activities/home/FinishedBookCache.h"
@@ -127,6 +128,9 @@ class LibraryActivity final : public Activity {
   // Index ordinals survive sort/filter changes and are reset on rebuild.
   // Recents use path hashes in a separate key space. RenderLock protects both.
   FinishedBookCache finishedCache;
+  RecentBadgeWork recentBadgeWork;
+  uint32_t recentBadgeIdleSince = 0;
+  void resolveRecentBadgeWhileIdle();
 
   static void listScreen(UiApp::ScreenType& screen, void* user);
   static void onDeleteEvent(const freeink::ui::ActionEvent& event, void* user);

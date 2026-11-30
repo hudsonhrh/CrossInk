@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
+
+#include "TocSpineMemo.h"
 
 class BookMetadataCache {
  public:
@@ -72,7 +75,7 @@ class BookMetadataCache {
   // writes interleave with zip-inflate SD reads, and unbuffered they thrash
   // SdFat's shared sector cache (one 512B transaction per 4-byte pod). One
   // wrapper serves whichever pass is active (spine, then toc).
-  std::unique_ptr<serialization::BufferedFileWriter> passOut;
+  std::optional<serialization::BufferedFileWriter> passOut;
 
   // Index for fast href→spineIndex lookup (used only for large EPUBs)
   struct SpineHrefIndexEntry {
@@ -82,8 +85,10 @@ class BookMetadataCache {
   };
   Arena spineHrefIndexArena;
   ArenaVector<SpineHrefIndexEntry> spineHrefIndex;
+  TocSpineMemo tocSpineMemo;
   bool useSpineHrefIndex = false;
   bool lowMemoryFailure = false;
+  bool buildIoFailure = false;
 
   static constexpr uint16_t LARGE_SPINE_THRESHOLD = 300;
   // Below the large-book threshold, index rows as TOC lookups first visit them.
@@ -95,7 +100,6 @@ class BookMetadataCache {
   std::unique_ptr<SpineRow[]> spineRows;
   uint16_t indexedRows = 0;
   uint32_t nextRowOffset = 0;
-  bool tocReadFailed = false;
   bool findSpineRow(const std::string& href, int16_t& index);
 
   // FNV-1a 64-bit hash function
@@ -108,10 +112,9 @@ class BookMetadataCache {
     return hash;
   }
 
-  uint32_t writeSpineEntry(HalFile& file, const SpineEntry& entry) const;
-  uint32_t writeTocEntry(HalFile& file, const TocEntry& entry) const;
   bool writeBookData(const std::string& epubPath, const BookMetadata& metadata);
-  bool seekToEntry(size_t index);
+  bool readEntryBounds(bool spineEntry, int index, size_t& start, size_t& end, bool& ioFailure);
+  void invalidateReadCache(bool discardCache);
   void cacheSpineCumulativeSizes();
 
  public:
