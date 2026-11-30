@@ -1081,7 +1081,7 @@ void LibraryActivity::resolveRecentBadgeWhileIdle() {
   // stays on the main task and keeps RenderLock for one book, so folder and
   // stats reads never compete with the renderer or outlive this activity.
   if (!uiReady || sort != Sort::RecentlyRead || SETTINGS.libraryHideFinishedBooks || touchTracking ||
-      pendingCacheDeletedFeedback || !recentBadgeWork.busy()) {
+      actionFeedback || !recentBadgeWork.busy()) {
     return;
   }
   constexpr uint32_t idleDelayMs = 160;
