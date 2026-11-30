@@ -47,7 +47,6 @@
 ### Changed
 
 - Reader state and recent books now save in small batches, reducing SD writes during book opening while keeping interrupted saves recoverable.
-- Saving reading state and recent books groups small JSON writes into fewer SD card operations while preserving interrupted-save recovery.
 - Recently Read shows finished checkmarks with the first frame and preloads nearby rows while idle. EPUB indexing keeps its forward scan for books in chapter order and batches lookups when chapters are scattered through the archive. Reopening a cached book reads chapter metadata in small groups to reduce SD card transfers.
 
 - The Dashboard cycles through the three most recent unfinished books or short reads.
