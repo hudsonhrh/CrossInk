@@ -207,7 +207,11 @@ ClippingResult build(const ClipWordStore& wordStore, const uint16_t* wordOrder, 
     const auto selected = selectedWordText(wordStore, word, selectionBounds, includesWordEnd);
     auto wordText = trimWordSpaces(selected);
     if (wordText.empty()) {
-      previousTrailingSpace |= !selected.empty();
+      if (!selected.empty()) {
+        previousTrailingSpace = true;
+        previousEndsWithHyphen = false;
+        previousInsertedHyphen = false;
+      }
       continue;
     }
     const bool hadLeadingSpace = wordText.data() != selected.data();
@@ -223,15 +227,14 @@ ClippingResult build(const ClipWordStore& wordStore, const uint16_t* wordOrder, 
         const bool yGap =
             previousWord && word.pageIdx == previousWord->pageIdx && word.y > previousWord->y + previousWord->h;
         const bool paragraphStart = previousWord && (hasEmSpace(wordStore.text(word)) || word.paragraphStart || yGap);
-        const bool hasSpace = previousTrailingSpace || hadLeadingSpace ||
-                              (previousWord && hasLayoutSpaceBetween(*previousWord, word));
+        const bool hasSpace =
+            previousTrailingSpace || hadLeadingSpace || (previousWord && hasLayoutSpaceBetween(*previousWord, word));
         // At a line wrap, source offsets distinguish an authored space from a compound word.
-        const bool joinsAuthoredHyphen =
-            previousWord && previousEndsWithHyphen && !hasSpace &&
-            (previousWord->pageIdx != word.pageIdx || previousWord->y != word.y) &&
-            (previousWord->sourceEnd == UINT32_MAX || word.sourceStart == UINT32_MAX ||
-             previousWord->sourceEnd == word.sourceStart) &&
-            !std::ispunct(static_cast<unsigned char>(wordText.front()));
+        const bool joinsAuthoredHyphen = previousWord && previousEndsWithHyphen && !hasSpace &&
+                                         (previousWord->pageIdx != word.pageIdx || previousWord->y != word.y) &&
+                                         (previousWord->sourceEnd == UINT32_MAX || word.sourceStart == UINT32_MAX ||
+                                          previousWord->sourceEnd == word.sourceStart) &&
+                                         !std::ispunct(static_cast<unsigned char>(wordText.front()));
 
         if (paragraphStart) {
           text += '\n';

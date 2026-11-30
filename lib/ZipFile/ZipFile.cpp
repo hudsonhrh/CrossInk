@@ -785,11 +785,9 @@ int ZipFile::fillEntryIdentities(const EntryTarget* targets, const size_t target
 
   if (!loadZipDetails()) return -1;
   const bool rejectAmbiguous = exactScanEntryLimit != 0;
-  const bool exceedsScanBudget =
-      exactScanEntryLimit != SIZE_MAX &&
-      (zipDetails.totalEntries > exactScanEntryLimit || zipDetails.centralDirSize > 64 * 1024);
-  if (rejectAmbiguous && (exceedsScanBudget ||
-                          zipDetails.eocdOffset < zipDetails.centralDirOffset ||
+  const bool exceedsScanBudget = exactScanEntryLimit != SIZE_MAX && (zipDetails.totalEntries > exactScanEntryLimit ||
+                                                                     zipDetails.centralDirSize > 64 * 1024);
+  if (rejectAmbiguous && (exceedsScanBudget || zipDetails.eocdOffset < zipDetails.centralDirOffset ||
                           zipDetails.eocdOffset - zipDetails.centralDirOffset != zipDetails.centralDirSize)) {
     return -1;
   }
@@ -928,7 +926,7 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
       ZipInflateCtx ctx;
       ctx.file = &file;
       ctx.fileRemaining = deflatedDataSize;
-    ctx.cancellation = cancellation;
+      ctx.cancellation = cancellation;
       ctx.readBuf = fileReadBuffer;
       ctx.readBufSize = 1024;
 

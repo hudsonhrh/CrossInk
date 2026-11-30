@@ -561,9 +561,12 @@ void CrossPointWebServer::begin() {
           if (!preparationUploadRejected && !isPreparing()) uploadHandler();
         });
 #else
-    server->on(path, HTTP_POST, [this, handler] {
-      if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handler();
-    }, uploadHandler);
+    server->on(
+        path, HTTP_POST,
+        [this, handler] {
+          if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handler();
+        },
+        uploadHandler);
 #endif
   };
 
@@ -585,20 +588,22 @@ void CrossPointWebServer::begin() {
     handleFetch();
   });
   on("/api/book-key", HTTP_POST, [this] { handleBookKey(); });
-  onUpload("/api/plugin-fs", [this] { handlePluginFs(); }, [this] {
+  onUpload(
+      "/api/plugin-fs", [this] { handlePluginFs(); },
+      [this] {
 #if CROSSINK_APP_PREPARE_UPLOADED_EPUB
-    if (server->upload().status == UPLOAD_FILE_START) invalidatePrepareCandidate();
+        if (server->upload().status == UPLOAD_FILE_START) invalidatePrepareCandidate();
 #endif
-    if (webtransfer::isWebSocketUploadInProgress()) {
-      if (server->upload().status == UPLOAD_FILE_START) pluginFsUpload.started = true;
-      if (pluginFsUpload.file.isOpen()) pluginFsUpload.file.close();
-      if (!pluginFsUpload.tmp.empty()) Storage.remove(pluginFsUpload.tmp.c_str());
-      pluginFsUpload.errorStatus = 423;
-      pluginFsUpload.error = "file transfer in progress";
-      return;
-    }
-    handlePluginFsUpload();
-  });
+        if (webtransfer::isWebSocketUploadInProgress()) {
+          if (server->upload().status == UPLOAD_FILE_START) pluginFsUpload.started = true;
+          if (pluginFsUpload.file.isOpen()) pluginFsUpload.file.close();
+          if (!pluginFsUpload.tmp.empty()) Storage.remove(pluginFsUpload.tmp.c_str());
+          pluginFsUpload.errorStatus = 423;
+          pluginFsUpload.error = "file transfer in progress";
+          return;
+        }
+        handlePluginFsUpload();
+      });
   server->on("/api/status", HTTP_GET, [this] { handleStatus(); });
   on("/api/files", HTTP_GET, [this] { handleFileListData(); });
   on("/download", HTTP_GET, [this] { handleDownload(); });
@@ -1094,8 +1099,8 @@ void CrossPointWebServer::servicePreparation() {
   // lifetime, matching the reader render stack for XML/CSS parser depth.
   constexpr size_t workerStackBytes = 16 * 1024;
   preparationStatus.store(Status::Running);
-  if (xTaskCreatePinnedToCore(prepareWorkerEntry, "PrepareEpub", workerStackBytes, this, 1,
-                              &preparationWorker, 1) != pdPASS) {
+  if (xTaskCreatePinnedToCore(prepareWorkerEntry, "PrepareEpub", workerStackBytes, this, 1, &preparationWorker, 1) !=
+      pdPASS) {
     LOG_ERR("WEB", "OOM: uploaded EPUB preparation task");
     preparationError = "low_memory";
     preparationStatus.store(Status::Failed);
@@ -1145,14 +1150,14 @@ const char* CrossPointWebServer::prepareUploadedEpub() const {
     unsigned long yieldedAt;
   } workerCheck{preparationCancelled, millis()};
   const CancellationCheck check{&workerCheck, [](void* context) {
-    auto& work = *static_cast<WorkerCheck*>(context);
-    if (work.cancelled.load(std::memory_order_relaxed)) return true;
-    if (millis() - work.yieldedAt >= 20) {
-      delay(1);
-      work.yieldedAt = millis();
-    }
-    return work.cancelled.load(std::memory_order_relaxed);
-  }};
+                                  auto& work = *static_cast<WorkerCheck*>(context);
+                                  if (work.cancelled.load(std::memory_order_relaxed)) return true;
+                                  if (millis() - work.yieldedAt >= 20) {
+                                    delay(1);
+                                    work.yieldedAt = millis();
+                                  }
+                                  return work.cancelled.load(std::memory_order_relaxed);
+                                }};
   if (CancellationCheck::requested(&check)) return nullptr;
 
   const auto& path = preparationPath;

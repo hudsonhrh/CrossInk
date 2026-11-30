@@ -1,5 +1,7 @@
 // The strict lookup implementation is extracted from production; only the
 // central directory and open/close seams are simulated.
+#include <CancellationCheck.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -24,11 +26,13 @@ struct CentralDirCursor {
   const std::vector<Item>& items;
   uint32_t start;
   uint32_t count = 0;
-  CentralDirCursor(const std::vector<Item>& items, uint32_t start) : items(items), start(start) {}
+  const CancellationCheck* cancellation;
+  CentralDirCursor(const std::vector<Item>& items, uint32_t start, const CancellationCheck* cancellation)
+      : items(items), start(start), cancellation(cancellation) {}
   bool valid() const { return true; }
   uint32_t position() const { return start + count; }
   bool next(CentralDirEntry& entry, char* name) {
-    if (count == items.size()) return false;
+    if (count == items.size() || CancellationCheck::requested(cancellation)) return false;
     const auto& item = items[count++];
     entry = {static_cast<uint16_t>(item.name.size()), item.name.size() <= ZIP_MAX_STORED_NAME_LEN, 42, 1, item.size};
     if (entry.nameStored) std::memcpy(name, item.name.c_str(), item.name.size() + 1);
@@ -55,6 +59,7 @@ struct ZipFile {
     size_t eocdOffset;
   };
   std::vector<Item> file;
+  const CancellationCheck* cancellation = nullptr;
   ZipDetails zipDetails;
   explicit ZipFile(std::vector<Item> items)
       : file(std::move(items)),
@@ -105,6 +110,12 @@ int main() {
   truncated.zipDetails.totalEntries += 1;
   first = {};
   assert(truncated.fillEntryIdentities(&one, 1, &first, 1, 4) == -1);
+
+  unsigned reads = 0;
+  const CancellationCheck stop{&reads, [](void* count) { return ++*static_cast<unsigned*>(count) == 2; }};
+  unique.cancellation = &stop;
+  first = {};
+  assert(unique.fillEntryIdentities(&one, 1, &first, 1, SIZE_MAX) == -1 && reads == 2);
 
   ZipFile nul({{"one", 0}, {std::string("one\0d", 5), 456}});
   first = {};

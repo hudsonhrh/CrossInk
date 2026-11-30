@@ -29,6 +29,7 @@ target_include_directories(SectionPersistenceTest PRIVATE
   ${REPO_ROOT}/lib/Utf8
   ${REPO_ROOT}/lib/XmlParserUtils
   ${REPO_ROOT}/test/content_opf_parser/stubs
+  ${REPO_ROOT}/lib/FsHelpers
 )
 
 target_link_libraries(SectionPersistenceTest PRIVATE

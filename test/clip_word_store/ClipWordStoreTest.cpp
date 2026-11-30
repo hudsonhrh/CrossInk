@@ -250,6 +250,7 @@ TEST(ClipTextBuilder, PreservesNarrowSpacesAndAttachedFragmentsInEitherLineOrder
     word.w = 10;
     word.pageWordIndex = i;
     word.hasSpaceBefore = i == 2;
+    word.followsWordInBlock = i != 0;
     ASSERT_TRUE(store.appendText(word, texts[i]));
     store.words.push_back(word);
   }

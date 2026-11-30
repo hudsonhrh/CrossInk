@@ -23,9 +23,9 @@
 #include "activities/reader/DictionaryDefinitionActivity.h"
 #include "activities/reader/DictionaryWordSelectActivity.h"
 #include "activities/reader/EpubReaderActivity.h"
+#include "activities/reader/EpubReaderDrawerActivity.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
-#include "activities/reader/EpubReaderDrawerActivity.h"
 
 extern ActivityManager activityManager;
 extern GfxRenderer renderer;
@@ -961,23 +961,23 @@ bool ClippingSelectionSmokeTest::tick() {
       }
       require(CLIPPINGS.clippingCount() == initialCount + 3, "Other actions unexpectedly saved a clipping");
       activityManager.goHome();
-      stage = 80;
+      stage = 100;
       break;
     }
-    case 80:
+    case 100:
       require(activityManager.isHomeActivity(), "Could not leave the gesture fixture");
       SETTINGS.wordSpacing = WordSpacing::fromLevel(-4);
       SETTINGS.paragraphAlignment = CrossPointSettings::LEFT_ALIGN;
       activityManager.goToReader("/clipping-spacing.epub", true);
       break;
-    case 81:
+    case 101:
       if (!reader || !reader->section || !reader->section->pageCount) {
         --stage;
         break;
       }
       reader->openWordSelect(false);
       break;
-    case 82: {
+    case 102: {
       require(selection, "Could not select the spacing fixture");
       int last = 0;
       while (selection->navigator.getWordAt(last + 1)) ++last;
@@ -986,7 +986,7 @@ bool ClippingSelectionSmokeTest::tick() {
       selection->finishWithClippingRequest();
       break;
     }
-    case 83: {
+    case 103: {
       if (!reader) {
         --stage;
         break;
@@ -1003,7 +1003,7 @@ bool ClippingSelectionSmokeTest::tick() {
       reader->onReaderMenuConfirm(EpubReaderMenuAction::VIEW_CLIPPINGS);
       break;
     }
-    case 84: {
+    case 104: {
       require(activityManager.isCurrentActivityNamed("EpubClippingList"), "Saved clipping list did not open");
       auto& theme = UITheme::getInstance();
       const auto safe = theme.getScreenSafeArea(renderer);
@@ -1013,14 +1013,14 @@ bool ClippingSelectionSmokeTest::tick() {
       mappedInputManager.simulatorInjectTouchDown(x, y);
       break;
     }
-    case 85:
+    case 105:
       mappedInputManager.simulatorInjectTouchRelease(x, y);
       break;
-    case 86:
+    case 106:
       capture("clipping-detail");
       mappedInputManager.simulatorInjectRelease(MappedInputManager::Button::Confirm);
       break;
-    case 87:
+    case 107:
       // Confirm from the list only opens detail. Returning to the reader proves
       // the preceding touch opened the row and Confirm followed its passage.
       require(reader, "Tapping the clipping and choosing Go to text did not return to its passage");

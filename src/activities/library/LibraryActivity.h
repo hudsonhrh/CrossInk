@@ -42,6 +42,7 @@ class LibraryActivity final : public Activity {
   }
   void simulatorOpenContextMenu() { showBookActionMenu(selection - CONTROL_COUNT); }
   bool simulatorReadBook(int row, RecentBook& book) { return readBook(row, book); }
+  bool simulatorRowShowsFinishedBadge(uint16_t row);
   void simulatorSetView(uint8_t method, bool reverse, const std::string& search = "") {
     sort = static_cast<Sort>(method);
     descending = reverse;

@@ -77,9 +77,10 @@ size_t unfinishedWindowSuffix(const uint8_t* buffer, size_t size) {
 
 // The caller owns a writable, NUL-terminated chunk. Temporary terminators
 // let both measuring and ruled-row layout use it without copying paragraph tails.
-size_t TxtReaderActivity::parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, size_t fileSize, int linesPerPage,
-                         GfxRenderer& renderer, int fontId, int vw, std::vector<PageLine>* outLines,
-                         int8_t characterSpacing, int ruledViewportHeight, int requestedHeight) {
+size_t TxtReaderActivity::parseAndWrapLines(uint8_t* buffer, size_t chunkSize, size_t fileOffset, size_t fileSize,
+                                            int linesPerPage, GfxRenderer& renderer, int fontId, int vw,
+                                            std::vector<PageLine>* outLines, int8_t characterSpacing,
+                                            int ruledViewportHeight, int requestedHeight) {
   if (chunkSize < fileSize - fileOffset) chunkSize -= unfinishedWindowSuffix(buffer, chunkSize);
   if (outLines) outLines->reserve(linesPerPage);
   size_t pos = 0;
@@ -953,7 +954,7 @@ void TxtReaderActivity::renderPage() {
 
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing && renderer.supportsTextGrayscale();
   if (pageToneHistory.advanceTo(needsTextGrayscale ? ReaderUtils::PageTone::GrayText
-                                                       : ReaderUtils::PageTone::Monochrome)) {
+                                                   : ReaderUtils::PageTone::Monochrome)) {
     pagesUntilFullRefresh = std::min(pagesUntilFullRefresh, 1);
   }
   const bool deferred = needsTextGrayscale && ReaderUtils::displayDeferredGrayscale(renderer, pagesUntilFullRefresh,

@@ -2,13 +2,17 @@
 """Compile the actual metadata batch loop with fault-injectable storage seams."""
 from pathlib import Path
 import re
+import os
+import shlex
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'lib/Epub/Epub/BookMetadataCache.cpp').read_text()
 start = source.index('  if (spineCount >= LARGE_SPINE_THRESHOLD) {', source.index('bool BookMetadataCache::buildBookBin'))
-end = source.index('  if (tryExactSizeBatch) {', start)
+end = source.index('  uint32_t cumSize = 0;', start)
+compiler = shlex.split(os.environ.get('CXX', 'c++'))
+sanitizers = [] if os.environ.get('CROSSINK_TEST_SANITIZERS') == '0' else ['-fsanitize=address,undefined']
 constant = re.search(r'constexpr size_t MAX_SIZE_LOOKUP_TARGETS = \d+;', source).group()
 with tempfile.TemporaryDirectory(prefix='crossink-size-batches-') as tmp:
     root = Path(tmp)
@@ -34,16 +38,14 @@ class Arena {
 };
 ''')
     executable = root / 'test'
-    subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', *sanitizers,
                     '-I' + str(root), '-I' + str(ROOT / 'lib/Memory'),
                     str(ROOT / 'test/epub_size_batches/BatchLookupTest.cpp'), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
-    const_start = source.index('constexpr uint16_t MIN_EXACT_SIZE_BATCH_SPINE')
-    const_end = source.index('// Entry (de)serializers', const_start)
-    (root / 'SmallExactBatchConstants.inc').write_text(source[const_start:const_end])
-    small_end = source.index('  uint32_t cumSize = 0;', end)
-    (root / 'SmallExactBatch.inc').write_text(source[end:small_end])
-    subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+    helper = source.index('constexpr int SMALL_SPINE_BATCH_LIMIT')
+    helper_end = source.index('}  // namespace', helper)
+    (root / 'SmallExactBatch.inc').write_text(source[helper:helper_end])
+    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', *sanitizers,
                     '-I' + str(root), '-I' + str(ROOT / 'lib/Memory'),
                     str(ROOT / 'test/epub_size_batches/SmallExactBatchTest.cpp'),
                     '-o', str(executable)], check=True)
@@ -52,8 +54,8 @@ class Arena {
     strict_start = zip_source.index('int ZipFile::fillEntryIdentities(')
     strict_end = zip_source.index('uint8_t* ZipFile::readFileToMemory', strict_start)
     (root / 'ProductionStrictLookup.inc').write_text(zip_source[strict_start:strict_end])
-    subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-fsanitize=address,undefined',
-                    '-I' + str(root), str(ROOT / 'test/zip_entry_identities/StrictLookupTest.cpp'),
+    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', *sanitizers,
+                    '-I' + str(root), '-I' + str(ROOT / 'lib/Memory'), str(ROOT / 'test/zip_entry_identities/StrictLookupTest.cpp'),
                     '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
 

@@ -79,35 +79,23 @@ TEST(LibraryScanSleepTokenTest, DirtyAndCorruptedScansDoNotSkipReconciliation) {
   EXPECT_FALSE(token.consume(true));
 }
 
-TEST(RecentBadgeWorkTest, ResolvesDistinctVisibleSlotsOneAtATimeAndCoalescesRefresh) {
+TEST(RecentBadgeWorkTest, VisibleRowsNeverScheduleAnIdleRedraw) {
   RecentBadgeWork work;
-  constexpr uint16_t slots[] = {4, 4, 7, 12, UINT16_MAX};
-  for (const uint16_t slot : slots) work.queue(slot);
-  ASSERT_EQ(work.takeNext(), 4);
-  work.resolved(true);
-  EXPECT_FALSE(work.consumeRedraw());
-  ASSERT_EQ(work.takeNext(), 7);
-  work.resolved(false);
-  EXPECT_FALSE(work.consumeRedraw());
-  ASSERT_EQ(work.takeNext(), 12);
-  work.resolved(true);
+  work.queueNeighbors(0, 5, 5);
+  EXPECT_FALSE(work.busy());
+  work.queueNeighbors(2, 3, 8);
+  ASSERT_EQ(work.takeNext(), 1);
+  ASSERT_EQ(work.takeNext(), 5);
   EXPECT_FALSE(work.takeNext());
-  EXPECT_TRUE(work.consumeRedraw());
-  EXPECT_FALSE(work.consumeRedraw());
 }
 
-TEST(RecentBadgeWorkTest, AViewportChangeDiscardsBothPendingRowsAndAnOldRefresh) {
+TEST(RecentBadgeWorkTest, AViewportChangeReplacesPendingNeighbors) {
   RecentBadgeWork work;
-  work.queue(2);
-  work.queue(3);
-  ASSERT_EQ(work.takeNext(), 2);
-  work.resolved(true);
-  work.reset();
+  work.queueNeighbors(0, 3, 8);
+  work.queueNeighbors(5, 3, 8);
+  ASSERT_EQ(work.takeNext(), 4);
   EXPECT_FALSE(work.takeNext());
-  EXPECT_FALSE(work.consumeRedraw());
-
-  work.queue(10);
-  ASSERT_EQ(work.takeNext(), 10);
-  work.resolved(false);
-  EXPECT_FALSE(work.consumeRedraw());
+  work.queueNeighbors(1, 1, 32);
+  work.reset();
+  EXPECT_FALSE(work.busy());
 }

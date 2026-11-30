@@ -145,7 +145,7 @@ def publish_tests(engine, work, card):
     assert replacement != first and b"Replaced" in replacement
 
     css = (target / "css_rules.cache").read_bytes()
-    assert css[4:6] == b"\x18\0" and int.from_bytes(css[6:8], "little") == 1
+    assert css[4:6] == b"\x19\0" and int.from_bytes(css[6:8], "little") == 1
     current_progress = target / "progress.bin"
     current_progress.write_bytes(b"reader progress")
     (target / "book.bin").write_bytes(replacement[:11])

@@ -1080,27 +1080,28 @@ void LibraryActivity::resolveRecentBadgeWhileIdle() {
   // The pending mask was produced by the last completed list frame. Work
   // stays on the main task and keeps RenderLock for one book, so folder and
   // stats reads never compete with the renderer or outlive this activity.
-  if (!uiReady || sort != Sort::RecentlyRead || SETTINGS.libraryHideFinishedBooks || touchTracking ||
-      actionFeedback || !recentBadgeWork.busy()) {
+  if (!uiReady || sort != Sort::RecentlyRead || SETTINGS.libraryHideFinishedBooks || touchTracking || actionFeedback ||
+      !recentBadgeWork.busy()) {
     return;
   }
   constexpr uint32_t idleDelayMs = 160;
   if (static_cast<uint32_t>(millis() - recentBadgeIdleSince) < idleDelayMs) return;
   if (mappedInput.hasPendingActivity()) return;
 
-  const auto slot = recentBadgeWork.takeNext();
+  const auto row = recentBadgeWork.takeNext();
   const auto& books = RECENT_BOOKS.getBooks();
-  if (slot && *slot < books.size()) {
-    const auto& path = books[*slot].path;
+  if (row) {
+    const auto slot = library::recentHistoryRow(*row, books.size(), recentRows, recentCount, descending);
+    if (slot == UINT16_MAX) return;
+    const auto& path = books[slot].path;
+    if (UITheme::getFileIcon(path) != UIIcon::Book) return;
     const auto key = recentFinishedKey(path);
     bool finished = false;
     if (!finishedCache.lookup(key, finished)) {
       finished = BookActions::isBookCompletedForList(path);
       finishedCache.store(key, finished);
-      recentBadgeWork.resolved(finished);
     }
   }
-  if (recentBadgeWork.consumeRedraw()) requestUpdate();
 }
 
 void LibraryActivity::onFrontlightPanelClosed() {
@@ -1119,13 +1120,21 @@ void LibraryActivity::listScreen(UiApp::ScreenType& screen, void* user) {
   static_cast<LibraryActivity*>(user)->buildListScreen(screen);
 }
 
+#ifdef SIMULATOR
+bool LibraryActivity::simulatorRowShowsFinishedBadge(const uint16_t row) {
+  fui::ListItem item{};
+  provideRow(this, row, item);
+  return item.icon.data == listIconFor(UIIcon::BookCheck, 32).data;
+}
+#endif
+
 void LibraryActivity::provideRow(void* user, const uint16_t row, fui::ListItem& item) {
   auto* self = static_cast<LibraryActivity*>(user);
   const bool recent = self->sort == Sort::RecentlyRead;
   const uint16_t ordinal = recent ? UINT16_MAX : self->ordinalForRow(row);
   library::ClixRecord record{};
-  const bool available = recent ? self->readBook(row, self->rowScratch)
-                                : self->readIndexedBook(ordinal, record, self->rowScratch, false);
+  const bool available =
+      recent ? self->readBook(row, self->rowScratch) : self->readIndexedBook(ordinal, record, self->rowScratch, false);
   if (!available) {
     item.label = tr(STR_LIBRARY_UNAVAILABLE);
     item.enabled = false;
@@ -1158,10 +1167,12 @@ void LibraryActivity::provideRow(void* user, const uint16_t row, fui::ListItem& 
     auto& path = self->rowScratch.path;
     const uint32_t key = recent ? recentFinishedKey(path) : ordinal;
     bool finished = false;
-    if (!self->finishedCache.lookup(key, finished) && !recent) {
+    // Alignment can measure rows above the viewport. Read a cold recent badge
+    // only when producing this viewport, so the first panel update has its icon.
+    if (!self->finishedCache.lookup(key, finished) && (!recent || row >= self->topIndex)) {
       // The filename has already been used to choose the icon, so the same
       // field can hold the full path on a cache miss.
-      if (self->index.readPath(record, path)) {
+      if (recent || self->index.readPath(record, path)) {
         finished = BookActions::isBookCompletedForList(path);
       } else {
         LOG_ERR("LIB", "Cannot read Library book path at row %u", row);
@@ -1398,20 +1409,8 @@ void LibraryActivity::buildListScreen(UiApp::ScreenType& screen) {
     screen.list(props);
   }
   if (sort == Sort::RecentlyRead && !SETTINGS.libraryHideFinishedBooks && listNav.trusts(props.count)) {
-    // Use the actual full-row count after layout. The row provider can be
-    // called for a clipped preview or a row that never appears at all.
     static_assert(RecentBooksStore::MAX_RECENT_BOOKS <= RecentBadgeWork::CAPACITY);
-    const auto& books = RECENT_BOOKS.getBooks();
-    const int end = std::min<int>(props.count, props.topIndex + listNav.inputPageRows());
-    for (int row = props.topIndex; row < end; ++row) {
-      const auto slot = library::recentHistoryRow(row, books.size(), recentRows, recentCount, descending);
-      if (slot == UINT16_MAX) continue;
-      const auto& path = books[slot].path;
-      if (UITheme::getFileIcon(path) != UIIcon::Book) continue;
-      bool finished = false;
-      const auto key = recentFinishedKey(path);
-      if (!finishedCache.lookup(key, finished)) recentBadgeWork.queue(slot);
-    }
+    recentBadgeWork.queueNeighbors(props.topIndex, listNav.inputPageRows(), props.count);
   }
 }
 

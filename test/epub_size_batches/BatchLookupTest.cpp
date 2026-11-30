@@ -70,9 +70,7 @@ struct ZipFile {
 
 bool runBatch(uint16_t spineCount, unsigned failAllocation = 0, unsigned cancelAfter = 0, bool failSeek = false) {
   unsigned remaining = cancelAfter;
-  const CancellationCheck checkpoint{&remaining, [](void* context) {
-    return --*static_cast<unsigned*>(context) == 0;
-  }};
+  const CancellationCheck checkpoint{&remaining, [](void* context) { return --*static_cast<unsigned*>(context) == 0; }};
   const auto* cancellation = cancelAfter ? &checkpoint : nullptr;
   Arena metadataArena;
   metadataArena.failAllocation = failAllocation;

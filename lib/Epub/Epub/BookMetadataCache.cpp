@@ -3,8 +3,8 @@
 #include <BufferedFile.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <PoolBudget.h>
 #include <OwnedFileSwap.h>
+#include <PoolBudget.h>
 #include <Serialization.h>
 #include <Utf8.h>
 #include <ZipFile.h>
@@ -34,43 +34,7 @@ constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
 // larger spines keep using the existing on-disk lookup path.
 constexpr uint16_t MAX_CACHED_CUMULATIVE_SIZES = 1024;
 
-// A small cold-build optimization, not a reader-session cache. Keep the
-// legacy cursor for tiny spines (the scan often completes sooner).
-constexpr uint16_t MIN_EXACT_SIZE_BATCH_SPINE = 64;
-constexpr size_t EXACT_SIZE_BATCH_TARGETS = 48;
-constexpr size_t EXACT_SIZE_BATCH_PATH_BYTES = 2048;
-constexpr size_t MAX_EXACT_SIZE_BATCH_PASSES = 8;
 constexpr size_t MAX_BUILD_ENTRY_STRING_BYTES = 16 * 1024;
-
-// Heap scratch (<4 KiB on C3), shared across batches, freed before serialization.
-// Exact paths preserve matching semantics without extending the large-spine
-// hashed lookup to books that previously used the exact ZIP cursor.
-struct ExactSizeBatch {
-  ZipFile::EntryTarget targets[EXACT_SIZE_BATCH_TARGETS];
-  ZipFile::EntryIdentity identities[EXACT_SIZE_BATCH_TARGETS];
-  char paths[EXACT_SIZE_BATCH_PATH_BYTES];
-};
-
-// Estimate the number of scans on the spine LUT pass that already reads every
-// href. Normalizing an href only removes characters, so this is conservative.
-struct ExactSizeBatchPlan {
-  size_t passes = 1;
-  size_t targets = 0;
-  size_t bytes = 0;
-
-  bool add(const std::string& rawHref) {
-    const size_t need = rawHref.size() + 1;
-    if (need > EXACT_SIZE_BATCH_PATH_BYTES || rawHref.find('\0') != std::string::npos) return false;
-    if (targets == EXACT_SIZE_BATCH_TARGETS || need > EXACT_SIZE_BATCH_PATH_BYTES - bytes) {
-      ++passes;
-      targets = 0;
-      bytes = 0;
-    }
-    ++targets;
-    bytes += need;
-    return passes <= MAX_EXACT_SIZE_BATCH_PASSES;
-  }
-};
 
 // Entry (de)serializers, templated so they run over HalFile and the Buffered*
 // wrappers alike (two instantiations each -- a few hundred bytes of flash, in
@@ -154,13 +118,14 @@ bool readTocEntryChecked(F& file, BookMetadataCache::TocEntry& entry, const size
 
 namespace {
 constexpr int SMALL_SPINE_BATCH_LIMIT = 48;
+constexpr unsigned MAX_SMALL_SPINE_SCANS = 8;
 
 // A small spine can still live in a ZIP with thousands of images. Match its
 // normalized chapter names in bounded batches so ZIP entry order does not
 // force a complete directory scan for every out-of-order chapter.
 std::unique_ptr<uint32_t[]> lookupSmallSpineSizes(serialization::BufferedFileReader& spine, const size_t spineBytes,
-                                                 const uint16_t count, ZipFile& zip,
-                                                 const CancellationCheck* cancellation) {
+                                                  const uint16_t count, ZipFile& zip,
+                                                  const CancellationCheck* cancellation) {
   struct Batch {
     ZipFile::EntryTarget targets[SMALL_SPINE_BATCH_LIMIT];
     ZipFile::EntryIdentity identities[SMALL_SPINE_BATCH_LIMIT];
@@ -180,13 +145,16 @@ std::unique_ptr<uint32_t[]> lookupSmallSpineSizes(serialization::BufferedFileRea
   uint16_t first = 0;
   uint16_t pending = 0;
   size_t used = 0;
+  unsigned scans = 0;
   auto resolve = [&]() {
     std::sort(batch->targets, batch->targets + pending,
               [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
     std::fill_n(batch->identities, pending, ZipFile::EntryIdentity{});
-    if (zip.fillEntryIdentities(batch->targets, pending, batch->identities, pending, /*requireUniqueNames=*/true) < 0)
+    if (zip.fillEntryIdentities(batch->targets, pending, batch->identities, pending, /*exactScanEntryLimit=*/SIZE_MAX) <
+        0)
       return false;
     for (uint16_t i = 0; i < pending; ++i) sizes[first + i] = batch->identities[i].uncompressedSize;
+    ++scans;
     first += pending;
     pending = 0;
     used = 0;
@@ -197,7 +165,12 @@ std::unique_ptr<uint32_t[]> lookupSmallSpineSizes(serialization::BufferedFileRea
     if (CancellationCheck::requested(cancellation) || !readSpineEntryChecked(spine, row, spineBytes)) return nullptr;
     const std::string path = FsHelpers::normalisePath(row.href);
     if (path.size() >= sizeof(batch->names) || path.find('\0') != std::string::npos) return nullptr;
-    if ((pending == SMALL_SPINE_BATCH_LIMIT || path.size() >= sizeof(batch->names) - used) && !resolve()) return nullptr;
+    if (pending == SMALL_SPINE_BATCH_LIMIT || path.size() >= sizeof(batch->names) - used) {
+      if (!resolve()) return nullptr;
+      // Keep the completed prefix. Unfilled sizes are zero-initialized, so the
+      // remainder uses exact cursor lookups even for unusually long filenames.
+      if (scans == MAX_SMALL_SPINE_SCANS) return sizes;
+    }
     char* name = batch->names + used;
     memcpy(name, path.c_str(), path.size() + 1);
     used += path.size() + 1;
@@ -439,9 +412,7 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
   serialization::writeString(bookOut, metadata.coverItemHref);
   serialization::writeString(bookOut, metadata.textReferenceHref);
 
-  // Loop through spine entries, writing LUT positions and estimating batch work.
-  ExactSizeBatchPlan sizeBatchPlan;
-  bool tryExactSizeBatch = spineCount >= MIN_EXACT_SIZE_BATCH_SPINE && spineCount < LARGE_SPINE_THRESHOLD;
+  // Loop through spine entries, writing LUT positions.
   bool inputOk = spineIn.seek(0);
   if (!inputOk) buildIoFailure = true;
   for (int i = 0; i < spineCount; i++) {
@@ -454,7 +425,6 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
       buildIoFailure = true;
       break;
     }
-    if (tryExactSizeBatch) tryExactSizeBatch = sizeBatchPlan.add(entry.href);
     serialization::writePod(bookOut, pos + lutOffset + lutSize);
   }
   // Total size of the spine tmp file: entries land in book.bin after the toc LUT
@@ -596,88 +566,6 @@ bool BookMetadataCache::writeBookData(const std::string& epubPath, const BookMet
     }
     LOG_DBG("BMC", "Batch lookup matched %d/%d spine items", matched, spineCount);
     useBatchSizes = true;
-  }
-
-  if (tryExactSizeBatch) {
-    constexpr size_t reserveBytes = 16 * 1024;
-    constexpr size_t reserveContiguousBytes = 4 * 1024;
-    const auto heap = byteHeapSnapshot(MemoryPool::Internal);
-    auto batch = heap.free >= sizeof(ExactSizeBatch) + reserveBytes &&
-                         heap.largest >= sizeof(ExactSizeBatch) + reserveContiguousBytes
-                     ? makeUniqueNoThrow<ExactSizeBatch>()
-                     : nullptr;
-    if (batch && spineSizes.resize(spineCount)) {
-      useBatchSizes = true;
-      size_t targetCount = 0;
-      size_t pathBytes = 0;
-      size_t batchStart = 0;
-      size_t parsedSpineCount = 0;
-      bool exactBatchSupported = true;
-      const auto flushBatch = [&]() {
-        if (targetCount == 0) return true;
-        std::fill_n(batch->identities, targetCount, ZipFile::EntryIdentity{});
-        std::sort(batch->targets, batch->targets + targetCount,
-                  [](const ZipFile::EntryTarget& a, const ZipFile::EntryTarget& b) {
-                    return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-                  });
-        if (zip.fillEntryIdentities(batch->targets, targetCount, batch->identities, targetCount,
-                                    /*exactScanEntryLimit=*/size_t{2} * spineCount) < 0) {
-          return false;
-        }
-        for (size_t i = 0; i < targetCount; ++i) {
-          spineSizes[batchStart + i] = batch->identities[i].uncompressedSize;
-        }
-        targetCount = 0;
-        pathBytes = 0;
-        return true;
-      };
-
-      inputOk = spineIn.seek(0);
-      if (!inputOk) buildIoFailure = true;
-      for (size_t i = 0; i < spineCount; ++i) {
-        if (!inputOk) break;
-        SpineEntry entry;
-        if (!readSpineEntryChecked(spineIn, entry, spineInputSize)) {
-          inputOk = false;
-          buildIoFailure = true;
-          break;
-        }
-        ++parsedSpineCount;
-        const std::string path = FsHelpers::normalisePath(entry.href);
-        if (path.size() + 1 > EXACT_SIZE_BATCH_PATH_BYTES || path.find('\0') != std::string::npos) {
-          useBatchSizes = false;
-          exactBatchSupported = false;
-          break;
-        }
-        if ((targetCount == EXACT_SIZE_BATCH_TARGETS || path.size() + 1 > EXACT_SIZE_BATCH_PATH_BYTES - pathBytes) &&
-            !flushBatch()) {
-          useBatchSizes = false;
-          exactBatchSupported = false;
-          break;
-        }
-        if (targetCount == 0) batchStart = i;
-        char* targetPath = batch->paths + pathBytes;
-        std::memcpy(targetPath, path.c_str(), path.size() + 1);
-        batch->targets[targetCount] = {ZipFile::fnvHash64(targetPath, path.size()), static_cast<uint16_t>(path.size()),
-                                       static_cast<uint16_t>(targetCount), targetPath};
-        ++targetCount;
-        pathBytes += path.size() + 1;
-      }
-      for (; inputOk && !exactBatchSupported && parsedSpineCount < spineCount; ++parsedSpineCount) {
-        SpineEntry ignored;
-        if (!readSpineEntryChecked(spineIn, ignored, spineInputSize)) inputOk = false;
-      }
-      if (!inputOk || spineIn.position() != spineInputSize) {
-        LOG_ERR("BMC", "Spine tmp file failed during exact size lookup");
-        zip.close();
-        closeBuildFiles();
-        return false;
-      }
-      useBatchSizes = useBatchSizes && exactBatchSupported && flushBatch();
-    }
-    LOG_DBG("BMC", "Exact ZIP size batch %s (scratch=%u free=%u maxAlloc=%u)",
-            useBatchSizes ? "used" : "unavailable; using ZIP cursor", static_cast<unsigned>(sizeof(ExactSizeBatch)),
-            static_cast<unsigned>(heap.free), static_cast<unsigned>(heap.largest));
   }
 
   uint32_t cumSize = 0;

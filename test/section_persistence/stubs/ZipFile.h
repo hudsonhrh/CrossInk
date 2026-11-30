@@ -1,5 +1,7 @@
 #pragma once
 
+#include <CancellationCheck.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -40,7 +42,7 @@ class ZipFile {
     batches.clear();
     failBatch = individualLookups = 0;
   }
-  explicit ZipFile(const std::string&) {}
+  explicit ZipFile(const std::string&, void* = nullptr, const CancellationCheck* = nullptr) {}
   bool open() { return true; }
   void close() {}
   bool getInflatedFileSize(const char* path, size_t* size) {
@@ -56,15 +58,16 @@ class ZipFile {
     return true;
   }
   static uint64_t fnvHash64(const char*, size_t) { return 0; }
-  int fillEntryIdentities(const EntryTarget* targets, size_t count, EntryIdentity* out, size_t length, bool requireUniqueNames) {
+  int fillEntryIdentities(const EntryTarget* targets, size_t count, EntryIdentity* out, size_t length,
+                          size_t exactScanEntryLimit) {
     batches.push_back(count);
-    if (failBatch == batches.size()) return -1;
+    if (failBatch == batches.size() || (exactScanEntryLimit && entries.size() > exactScanEntryLimit)) return -1;
     int matches = 0;
     for (size_t i = 0; i < count; ++i) {
       const auto& t = targets[i];
       const auto it = std::find(entries.begin(), entries.end(), t.path);
       if (it != entries.end() && t.index < length) {
-        if (requireUniqueNames && std::find(it + 1, entries.end(), t.path) != entries.end()) return -1;
+        if (exactScanEntryLimit && std::find(it + 1, entries.end(), t.path) != entries.end()) return -1;
         out[t.index].found = true;
         out[t.index].uncompressedSize = static_cast<uint32_t>(it - entries.begin()) + 1;
         ++matches;

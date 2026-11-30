@@ -8244,7 +8244,8 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     // A combined absolute-image driver only stages masks. A separate-base
     // driver paints the requested cleanup inside displayAbsoluteGrayscaleBase.
     if (imageBaseMode != HalDisplay::FAST_REFRESH &&
-        display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).base == HalDisplay::GrayscaleBase::Combined) {
+        display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).base ==
+            HalDisplay::GrayscaleBase::Combined) {
       renderer.displayBuffer(imageBaseMode);
     }
 #endif
@@ -8274,9 +8275,8 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
       }))
     return true;
   const bool tiledGrayscale = needsAnyGrayscale && renderer.supportsStripGrayscale();
-  const bool overlapRefresh =
-      tiledGrayscale && !pageHasImages && pagesUntilFullRefresh > 1 && renderer.supportsAsyncGrayscaleBase() &&
-      !renderer.combinesGrayscaleBase();
+  const bool overlapRefresh = tiledGrayscale && !pageHasImages && pagesUntilFullRefresh > 1 &&
+                              renderer.supportsAsyncGrayscaleBase() && !renderer.combinesGrayscaleBase();
   if (presentingImage) {
     // Keep the legacy blank/base sequence unless the controller can transition
     // directly to the complete image base.

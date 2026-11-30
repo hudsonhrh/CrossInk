@@ -92,7 +92,8 @@ bool streamXtchRenderPass(const Xtc& book, const uint32_t pageIndex, const uint1
   return false;
 }
 
-xtc::XtcError drawXtgPageToBuffer(const Xtc& book, uint32_t pageIndex, const xtc::PageInfo& page, GfxRenderer& renderer) {
+xtc::XtcError drawXtgPageToBuffer(const Xtc& book, uint32_t pageIndex, const xtc::PageInfo& page,
+                                  GfxRenderer& renderer) {
   const size_t bytes = xtc::xtgPageBytes(page.width, page.height);
   if (!bytes || bytes + sizeof(xtc::XtgPageHeader) > page.size) return xtc::XtcError::CORRUPTED_HEADER;
   // One page is read in a single SD transfer. Use fallible heap storage because
@@ -1435,8 +1436,7 @@ void XtcReaderActivity::renderPage(const uint32_t pageToRender) {
     openingFeedback.finish();
 
     const bool paintsGray = hasGray && renderer.supportsTextGrayscale();
-    if (pageToneHistory.advanceTo(paintsGray ? ReaderUtils::PageTone::GrayImage
-                                                 : ReaderUtils::PageTone::Monochrome)) {
+    if (pageToneHistory.advanceTo(paintsGray ? ReaderUtils::PageTone::GrayImage : ReaderUtils::PageTone::Monochrome)) {
       pagesUntilFullRefresh = std::min(pagesUntilFullRefresh, 1);
     }
     if (!hasGray) {

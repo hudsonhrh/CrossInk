@@ -10626,6 +10626,9 @@ class SimulatorSmokeTest {
           activity->simulatorSetView(4, true);
           if (activity->simulatorRowCount() != 18 || !activity->simulatorReadBook(0, book) || book.path != epubPath)
             fail("Recent Library did not restore finished EPUB");
+          // Still under RenderLock: no idle pass or later e-ink frame has run.
+          if (!activity->simulatorRowShowsFinishedBadge(0))
+            fail("Recent Library did not show the finished badge on the first row draw");
           RECENT_BOOKS.removeByPath(epubPath);
           stats.isCompleted = false;
           if (!stats.save(cachePath)) fail("Cannot restore completed-book fixture");

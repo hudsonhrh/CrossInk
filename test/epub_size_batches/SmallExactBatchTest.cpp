@@ -1,5 +1,5 @@
 // Tests the production small batch and its low-memory and malformed ZIP fallbacks.
-#include <ArenaVector.h>
+#include <CancellationCheck.h>
 
 #include <algorithm>
 #include <cassert>
@@ -12,16 +12,25 @@
 
 template <typename... Args>
 void testLog(Args&&...) {}
-#define LOG_DBG(...) testLog(__VA_ARGS__)
 #define LOG_ERR(...) testLog(__VA_ARGS__)
+unsigned failAllocation = 0;
+unsigned allocations = 0;
 template <typename T>
-std::unique_ptr<T> makeUniqueNoThrow();
-enum class MemoryPool { Internal };
-struct Heap {
-  size_t free;
-  size_t largest;
-} heap{32768, 24000};
-Heap byteHeapSnapshot(MemoryPool) { return heap; }
+std::unique_ptr<T> makeUniqueNoThrow() {
+  return ++allocations == failAllocation ? nullptr : std::make_unique<T>();
+}
+template <typename T>
+std::unique_ptr<T> makeUniqueNoThrow(size_t count) {
+  return ++allocations == failAllocation ? nullptr : std::make_unique<T>(count);
+}
+namespace MemoryBudget {
+constexpr size_t EPUB_INFLATE_INTERNAL_RESERVE = 16 * 1024;
+size_t free = 32768;
+size_t largest = 24000;
+bool canAllocateInternal(const size_t bytes, const size_t reserve) {
+  return bytes <= largest && bytes + reserve <= free;
+}
+}  // namespace MemoryBudget
 
 struct Input {
   std::vector<std::string> items;
@@ -37,6 +46,12 @@ struct Entry {
 };
 Entry readSpineEntryFrom(Input& input) { return {input.items.at(input.index++)}; }
 using SpineEntry = Entry;
+namespace BookMetadataCache {
+using SpineEntry = Entry;
+}
+namespace serialization {
+using BufferedFileReader = Input;
+}
 bool readSpineEntryChecked(Input& input, SpineEntry& entry, size_t fileSize) {
   if (input.position() >= fileSize) return false;
   entry = readSpineEntryFrom(input);
@@ -68,7 +83,7 @@ struct ZipFile {
                           size_t limit) {
     ++calls;
     if (calls == failCall) return -1;
-    assert(count > 0 && count <= 48 && count == identitiesCount && limit == 196);
+    assert(count > 0 && count <= 48 && count == identitiesCount && limit == SIZE_MAX);
     for (size_t i = 0; i < count; ++i) {
       assert(i == 0 || targets[i - 1].hash <= targets[i].hash);
       const auto index = targets[i].index;
@@ -82,71 +97,52 @@ struct ZipFile {
   }
   void close() { closed = true; }
 };
-#include "SmallExactBatchConstants.inc"
+#include "SmallExactBatch.inc"
 
-bool failScratch = false;
-unsigned allocCalls = 0;
-template <typename T>
-std::unique_ptr<T> makeUniqueNoThrow() {
-  ++allocCalls;
-  return failScratch ? nullptr : std::make_unique<T>();
-}
-
-bool runSmall(bool expectBatch, size_t failAt = 0, unsigned rejectZipBatch = 0) {
-  Input spineIn;
-  // 16 short entries cross the target limit after a path-byte-bounded early batch.
-  for (int i = 0; i < 16; ++i) spineIn.items.emplace_back(200, 'z' - i);
-  for (int i = 16; i < 98; ++i) spineIn.items.push_back(std::to_string(98 - i));
-  spineIn.items[20] = "zero";
-  spineIn.items[60] = "missing";
-  const uint16_t spineCount = spineIn.items.size();
-  const bool tryExactSizeBatch = true;
-  const size_t spineInputSize = spineIn.items.size();
-  bool inputOk = true;
-  bool buildIoFailure = false;
-
-  Arena metadataArena;
-  metadataArena.failAllocation = failAt;
-  ArenaVector<uint32_t> spineSizes(metadataArena);
-  bool useBatchSizes = false;
+void runSmall(bool expectBatch, unsigned failAt = 0, unsigned rejectZipBatch = 0) {
+  Input input;
+  // Long names fill the byte buffer before the next batch reaches 48 targets.
+  for (int i = 0; i < 16; ++i) input.items.emplace_back(200, 'z' - i);
+  for (int i = 16; i < 98; ++i) input.items.push_back(std::to_string(98 - i));
+  input.items[20] = "zero";
+  input.items[60] = "missing";
+  allocations = 0;
+  failAllocation = failAt;
   ZipFile zip;
   zip.failCall = rejectZipBatch;
-  const auto closeBuildFiles = [] {};
-#include "SmallExactBatch.inc"
-  assert(!buildIoFailure);
-  assert(useBatchSizes == expectBatch);
+  const auto sizes = lookupSmallSpineSizes(input, input.items.size(), input.items.size(), zip, nullptr);
+  assert(static_cast<bool>(sizes) == expectBatch);
   if (expectBatch) {
-    assert(zip.calls > 2 && zip.queries.size() == spineCount);
-    for (size_t i = 0; i < spineSizes.size(); ++i) {
-      const auto& path = spineIn.items[i];
-      assert(spineSizes[i] == (path == "zero" || path == "missing" ? 0 : path.size() * 17));
+    assert(zip.calls > 2 && zip.queries.size() == input.items.size());
+    for (size_t i = 0; i < input.items.size(); ++i) {
+      const auto& path = input.items[i];
+      assert(sizes[i] == (path == "zero" || path == "missing" ? 0 : path.size() * 17));
     }
-  } else if (rejectZipBatch) {
-    assert(zip.calls == rejectZipBatch);
   } else {
-    assert(zip.calls == 0);
+    assert(zip.calls == rejectZipBatch);
   }
-  return true;
 }
 
 int main() {
-  ExactSizeBatchPlan plan;
-  for (int i = 0; i < 299; ++i) assert(plan.add(std::string(22, 'a')));
-  assert(plan.passes == 7);
-  ExactSizeBatchPlan longPaths;
-  for (int i = 0; i < 64; ++i) assert(longPaths.add(std::string(250, 'a')));
-  assert(!longPaths.add(std::string(250, 'a')));
-  assert(!ExactSizeBatchPlan{}.add(std::string("a\0b", 3)));
-  assert(runSmall(true));
-  assert(runSmall(false, 1));     // result allocation failure still allows the legacy reader
-  assert(runSmall(false, 0, 2));  // reject even after a successful earlier batch
-  failScratch = true;
-  assert(runSmall(false));
-  failScratch = false;
-  allocCalls = 0;
-  heap = {4096, 4096};
-  assert(runSmall(false));
-  heap = {32768, 4096};  // fragmented heap
-  assert(runSmall(false));
-  assert(allocCalls == 0);
+  Input longNames;
+  longNames.items.resize(143, std::string(250, 'x'));
+  ZipFile limited;
+  const auto partial = lookupSmallSpineSizes(longNames, 143, 143, limited, nullptr);
+  assert(partial && limited.calls == MAX_SMALL_SPINE_SCANS);
+  assert(limited.queries.size() == 64 && partial[63] != 0 && partial[64] == 0 && partial[142] == 0);
+  Input invalid;
+  invalid.items = {std::string(2048, 'x')};
+  assert(!lookupSmallSpineSizes(invalid, 1, 1, limited, nullptr));
+
+  runSmall(true);
+  runSmall(false, 1);
+  runSmall(false, 2);
+  runSmall(false, 0, 2);
+  MemoryBudget::free = 4096;
+  runSmall(false);
+  assert(allocations == 0);
+  MemoryBudget::free = 32768;
+  MemoryBudget::largest = 1024;
+  runSmall(false);
+  assert(allocations == 0);
 }

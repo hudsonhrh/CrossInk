@@ -3,19 +3,19 @@
 #include <cstdint>
 #include <optional>
 
-// All state belongs to the current list viewport under RenderLock. Recent
-// history has at most 18 slots; no retained paths or background task needed.
+// The rows just outside the current viewport can warm the finished cache
+// while idle. Visible rows already have their badges and need no redraw.
 class RecentBadgeWork {
  public:
   static constexpr uint8_t CAPACITY = 32;
 
-  void reset() {
-    pending = 0;
-    redraw = false;
-  }
+  void reset() { pending = 0; }
 
-  void queue(const uint16_t slot) {
-    if (slot < CAPACITY) pending |= uint32_t{1} << slot;
+  void queueNeighbors(const int first, const int visible, const int count) {
+    pending = 0;
+    if (visible <= 0 || first < 0 || first >= count || count > CAPACITY) return;
+    if (first > 0) pending |= uint32_t{1} << (first - 1);
+    if (first + visible < count) pending |= uint32_t{1} << (first + visible);
   }
 
   [[nodiscard]] std::optional<uint8_t> takeNext() {
@@ -27,17 +27,6 @@ class RecentBadgeWork {
 
   [[nodiscard]] bool busy() const { return pending != 0; }
 
-  void resolved(const bool visibleBadge) { redraw |= visibleBadge; }
-
-  // Let the current viewport's badges share one e-ink update. A new
-  // viewport consumes the already cached positives in its normal frame.
-  bool consumeRedraw() {
-    if (busy() || !redraw) return false;
-    redraw = false;
-    return true;
-  }
-
  private:
   uint32_t pending = 0;
-  bool redraw = false;
 };

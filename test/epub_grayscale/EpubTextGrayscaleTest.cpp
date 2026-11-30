@@ -333,7 +333,8 @@ TEST(XtchPageRaster, NativeAndRotatedChunksMatchAllFourShades) {
                      GfxRenderer::LandscapeCounterClockwise}) {
     renderer.setOrientation(angle);
     reference.setOrientation(angle);
-    for (const auto [width, height] : {std::pair{panelHeight, panelWidth}, std::pair{23, 48}, std::pair{11, 7}, std::pair{3, 9}}) {
+    for (const auto [width, height] :
+         {std::pair{panelHeight, panelWidth}, std::pair{23, 48}, std::pair{11, 7}, std::pair{3, 9}}) {
       const size_t planeSize = width * ((height + 7) / 8);
       std::vector<uint8_t> page(2 * planeSize);
       for (size_t i = 0; i < page.size(); ++i) page[i] = static_cast<uint8_t>((i * 167 + 111) ^ (i >> 2));
@@ -406,8 +407,8 @@ TEST(XtchPageRaster, PartialStripWritesOnlyTheRequestedRows) {
         renderer.beginStripTarget(padded.data() + 1, start, count);
         ASSERT_FALSE(xtc::hasNativeXtchLayout(renderer, w, h));
         for (size_t off = 0; off < page.size(); off += 13) {
-          ASSERT_TRUE(xtc::drawXtchChunk(renderer, page.data() + off, std::min<size_t>(13, page.size() - off), off,
-                                         w, h, pass, false));
+          ASSERT_TRUE(xtc::drawXtchChunk(renderer, page.data() + off, std::min<size_t>(13, page.size() - off), off, w,
+                                         h, pass, false));
         }
         renderer.endStripTarget();
         EXPECT_TRUE(std::equal(padded.begin() + 1, padded.end() - 1, expected.begin() + display.stride * start));
@@ -469,9 +470,9 @@ TEST(XtchPageRaster, OnlyVisibleDifferencesRequireGrayOnPaddedAndClippedPages) {
         renderer.clearScreen();
         bool detected = false;
         for (size_t off = 0; off < page.size(); off += 7) {
-          ASSERT_TRUE(xtc::drawXtchChunk(renderer, page.data() + off, std::min<size_t>(7, page.size() - off),
-                                         off, width, height, xtc::XtchRenderPass::Base, false,
-                                         staged ? lsb.data() : nullptr, staged ? msb.data() : nullptr, &detected));
+          ASSERT_TRUE(xtc::drawXtchChunk(renderer, page.data() + off, std::min<size_t>(7, page.size() - off), off,
+                                         width, height, xtc::XtchRenderPass::Base, false, staged ? lsb.data() : nullptr,
+                                         staged ? msb.data() : nullptr, &detected));
         }
         EXPECT_EQ(gray, detected);
       }
