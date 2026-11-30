@@ -910,23 +910,63 @@ void BookMetadataCache::cacheSpineCumulativeSizes() {
     LOG_DBG("BMC", "Could not read spine offsets for cumulative size cache; using SD lookups");
     return;
   }
-  if (sizes[0] < tableEnd || !bookFile.seek(sizes[0])) {
+  const size_t spineEnd = tocCount ? firstToc : fileSize;
+  if (sizes[0] < tableEnd || spineEnd > fileSize || !bookFile.seek(sizes[0])) {
     LOG_DBG("BMC", "Could not locate spine data for cumulative size cache; using SD lookups");
     return;
   }
-  for (uint16_t i = 0; i < spineCount; ++i) {
-    const size_t end = i + 1 < spineCount ? sizes[i + 1] : (tocCount ? firstToc : fileSize);
-    if (end <= sizes[i] || end > fileSize) {
+
+  // Each record is a length, its href bytes, a cumulative size and a TOC index.
+  // Most hrefs are short. Read several complete records in one card transfer.
+  constexpr size_t trailer = sizeof(uint32_t) + sizeof(int16_t);
+  constexpr size_t overhead = sizeof(uint32_t) + trailer;
+  uint8_t block[256];
+  const auto rowEnd = [&](uint16_t i) -> size_t { return i + 1 < spineCount ? sizes[i + 1] : spineEnd; };
+  for (uint16_t i = 0; i < spineCount;) {
+    const size_t start = sizes[i];
+    const size_t end = rowEnd(i);
+    if (end < start || end > spineEnd || end - start < overhead ||
+        end - start - overhead > MAX_BUILD_ENTRY_STRING_BYTES) {
       LOG_DBG("BMC", "Invalid spine bounds for cumulative size cache; using SD lookups");
       return;
     }
-    uint32_t hrefLen = 0;
-    int16_t tocIndex = -1;
-    if (!readPodChecked(bookFile, hrefLen, end) || hrefLen > MAX_BUILD_ENTRY_STRING_BYTES ||
-        hrefLen > end - bookFile.position() || !bookFile.seekCur(hrefLen) || !readPodChecked(bookFile, sizes[i], end) ||
-        !readPodChecked(bookFile, tocIndex, end) || bookFile.position() != end) {
-      LOG_DBG("BMC", "Could not populate cumulative size cache; using SD lookups");
+
+    if (end - start > sizeof(block)) {
+      uint32_t hrefLen = 0;
+      if (bookFile.read(&hrefLen, sizeof(hrefLen)) != sizeof(hrefLen) || hrefLen != end - start - overhead ||
+          !bookFile.seek(end - trailer) || bookFile.read(block, trailer) != trailer) {
+        LOG_DBG("BMC", "Could not read long spine record; using SD lookups");
+        return;
+      }
+      memcpy(&sizes[i++], block, sizeof(uint32_t));
+      continue;
+    }
+
+    uint16_t last = i;
+    while (last + 1 < spineCount) {
+      const size_t next = rowEnd(last + 1);
+      if (next <= rowEnd(last) || next > spineEnd || next - start > sizeof(block)) break;
+      ++last;
+    }
+    const size_t bytes = rowEnd(last) - start;
+    if (bookFile.read(block, bytes) != static_cast<int>(bytes)) {
+      LOG_DBG("BMC", "Could not read spine data for cumulative size cache; using SD lookups");
       return;
+    }
+    for (; i <= last; ++i) {
+      const size_t rowSize = rowEnd(i) - sizes[i];
+      if (rowSize < overhead) {
+        LOG_DBG("BMC", "Truncated spine record; using SD lookups");
+        return;
+      }
+      const uint8_t* row = block + (sizes[i] - start);
+      uint32_t hrefLen = 0;
+      memcpy(&hrefLen, row, sizeof(hrefLen));
+      if (hrefLen != rowSize - overhead) {
+        LOG_DBG("BMC", "Invalid spine href length; using SD lookups");
+        return;
+      }
+      memcpy(&sizes[i], row + rowSize - trailer, sizeof(uint32_t));
     }
   }
 

@@ -15,6 +15,8 @@ struct FakeFile {
   size_t cursor = 0;
   size_t failAt = std::numeric_limits<size_t>::max();
   size_t absoluteSeeks = 0;
+  size_t relativeSeeks = 0;
+  size_t reads = 0;
   bool failSeek = false;
   bool active = true;
 
@@ -28,14 +30,16 @@ struct FakeFile {
     return true;
   }
   bool seekCur(size_t length) {
+    ++relativeSeeks;
     if (!active || failSeek || cursor > bytes.size() || length > bytes.size() - cursor) return false;
     cursor += length;
     return true;
   }
   int read(void* destination, size_t length) {
     if (!active || cursor > bytes.size()) return -1;
-    if (cursor == failAt) {
-      const size_t shortLength = length == 0 ? 0 : length - 1;
+    ++reads;
+    if (failAt >= cursor && failAt - cursor < length) {
+      const size_t shortLength = failAt - cursor;
       std::memcpy(destination, bytes.data() + cursor, shortLength);
       cursor += shortLength;
       return static_cast<int>(shortLength);
@@ -176,6 +180,8 @@ void checkCumulativeScan(const uint16_t count, const bool withToc) {
     return;
   }
   assert(cache.cumulativeSizeCount == count && file.absoluteSeeks == 2);
+  // 23 bytes per row: eleven complete records per 256-byte transfer.
+  assert(file.relativeSeeks == 0 && file.reads == 1u + withToc + (count + 10u) / 11u);
   for (uint16_t i = 0; i < count; ++i) assert(cache.getSpineCumulativeSize(i) == 23u * (i + 1));
   if (count > 1) {
     // A short read of the last record must discard the entire optional cache.
@@ -187,6 +193,33 @@ void checkCumulativeScan(const uint16_t count, const bool withToc) {
     file.failAt = std::numeric_limits<size_t>::max();
     assert(cache.getSpineCumulativeSize(count - 1) == 23u * count);
   }
+}
+
+void checkMixedSpineLengths() {
+  BookMetadataCache cache;
+  cache.spineCount = 7;
+  cache.tocCount = 0;
+  auto& file = cache.bookFile;
+  file.bytes.resize(cache.lutOffset + cache.spineCount * sizeof(uint32_t));
+  const size_t lengths[] = {0, 246, 247, 6, MAX_BUILD_ENTRY_STRING_BYTES, 0, 10};
+  for (uint16_t i = 0; i < cache.spineCount; ++i) {
+    writeAt(file, cache.lutOffset + i * sizeof(uint32_t), file.bytes.size());
+    appendString(file, std::string(lengths[i], 'a'));
+    append(file, uint32_t{i});
+    append(file, int16_t{-1});
+  }
+  cache.cacheSpineCumulativeSizes();
+  assert(cache.cumulativeSizeCount == cache.spineCount && file.absoluteSeeks == 4 && !file.relativeSeeks);
+  for (uint16_t i = 0; i < cache.spineCount; ++i) assert(cache.getSpineCumulativeSize(i) == i);
+  uint32_t start = 0;
+  std::memcpy(&start, file.bytes.data() + cache.lutOffset + 2 * sizeof(uint32_t), sizeof(start));
+  file.failAt = start + sizeof(uint32_t) + lengths[2];
+  cache.cacheSpineCumulativeSizes();
+  assert(!cache.cumulativeSizes && file.active);
+  file.failAt = std::numeric_limits<size_t>::max();
+  writeAt(file, start, 246);
+  cache.cacheSpineCumulativeSizes();
+  assert(!cache.cumulativeSizes && file.active);
 }
 
 void checkInvalidCumulativeScan() {
@@ -226,6 +259,7 @@ int main() {
     checkCumulativeScan(count, true);
   }
   checkInvalidCumulativeScan();
+  checkMixedSpineLengths();
   FakeFile spineFile;
   appendString(spineFile, "Text/chapter.xhtml");
   append(spineFile, uint32_t{4096});

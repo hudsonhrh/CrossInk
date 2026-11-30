@@ -46,7 +46,7 @@
 
 ### Changed
 
-- Recently Read shows finished checkmarks with the first frame and preloads nearby rows while idle. EPUB indexing keeps its forward scan for books in chapter order and batches lookups when chapters are scattered through the archive.
+- Recently Read shows finished checkmarks with the first frame and preloads nearby rows while idle. EPUB indexing keeps its forward scan for books in chapter order and batches lookups when chapters are scattered through the archive. Reopening a cached book reads chapter metadata in small groups to reduce SD card transfers.
 
 - The Dashboard cycles through the three most recent unfinished books or short reads.
 - Opening a BMP or PNG shows one loading notice before the picture. Dismissing the image menu restores the picture directly.
